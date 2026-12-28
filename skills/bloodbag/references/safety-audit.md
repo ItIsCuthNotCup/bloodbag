@@ -2,6 +2,14 @@
 
 `https://blood.so/` indexes thousands of rapidly evolving repositories. Before any agent installs or recommends a Blood tool outside Tier A/B, it MUST evaluate all seven gates below.
 
+## In a Claude workspace
+
+- `bloodbag audit OWNER/REPO` reads a fresh copy of the source, because the GitHub API is not available there. It reads every file, and runs `blood-scanner` on it in the box. It prints facts for gates 1 to 6. You decide.
+- It cannot see who uploaded a release. Open the release page with the web tool for that part of gate 5.
+- Gates 3 to 6 are about trust in a program. The box is for the case that the trust was wrong. A new tool gets both: read it, fix its SHA-256 in `PINNED` and its place in `BOXED`, then test its results against the usual tool.
+- If the author builds the release on his own computer (no CI), build the same version from its source, run both programs on many files, and compare the outputs. `pdfblood` came in this way: 264 files, 5 commands, no difference. Keep such a tool in the box.
+- The user decides about a new tool. Say what it could reach, and that no outside party has audited it.
+
 ## The 7 Gates
 
 ### Gate 1 — Verified OSI Open-Source License (Hard Fail)

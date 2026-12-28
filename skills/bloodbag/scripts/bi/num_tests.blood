@@ -1,0 +1,60 @@
+namespace bi
+
+fn num(s: str) -> f64 fails { std.NotFound } {
+    match number(std.bytes.of_str(s).view_of()) {
+        .Some(x) => x.0
+        .None => { fail std.NotFound {} }
+    }
+}
+
+fn shown(x: f64, p: u64) -> str fails { std.Malformed } {
+    let b = std.bytes.Bytes.new()
+    put_number(mut b, x, p)
+    b.to_str()?
+}
+
+test "numbers in the ways that people write them" {
+    assert num("12")? == 12.0
+    assert num(" -0.5 ")? == -0.5
+    assert num("1,204")? == 1204.0
+    assert num("$1,204,331.50")? == 1204331.5
+    assert num("4.7%")? == 4.7
+    assert num("1.2e3")? == 1200.0
+    assert num("7300000000000000399")? == 7300000000000000399.0
+    for bad in ["", " ", "-", ".", "1,2", "12a", "a12", "1.2.3", "N/A", "2026-12-28", "1,20,4", "$"] { assert (try num(bad)).is_err() }
+}
+
+test "a number read as the standard reader does it" (seed: u64, mut random: std.Tape) {
+    let a = random.pick(1_000_000)
+    let b = random.pick(1_000_000)
+    let s = "$a.$b"
+    assert num(s)? == std.num.parse_f64(s)?
+}
+
+test "numbers shown" {
+    assert shown(1204.0, 2)? == "1204"
+    assert shown(0.0471, 4)? == "0.0471"
+    assert shown(33.333333333, 2)? == "33.33"
+    assert shown(-2.5, 2)? == "-2.5"
+    assert shown(0.00000012, 2)? == "0.00000012"
+    assert shown(1.005, 1)? == "1"
+    assert shown(12.05, 2)? == "12.05"
+    assert shown(0.0, 2)? == "0"
+}
+
+test "days go there and back" (seed: u64, mut random: std.Tape) {
+    let n = 693_960 + random.pick(60_000)
+    let d = from_day_number(n)
+    assert day_number(d) == n
+}
+
+test "dates in two styles" {
+    let a = day(std.bytes.of_str("2026-12-28 10:00:00").view_of())
+    let b = day(std.bytes.of_str("12/28/2026").view_of())
+    let c = day(std.bytes.of_str("1/5/26").view_of())
+    assert a is .Some(x) && x.y == 2026 && x.m == 12 && x.d == 28
+    assert b is .Some(x) && x.y == 2026 && x.m == 12 && x.d == 28
+    assert c is .Some(x) && x.y == 2026 && x.m == 1 && x.d == 5
+    assert day(std.bytes.of_str("hello").view_of()).is_none()
+    assert day(std.bytes.of_str("13/45/2026").view_of()).is_none()
+}

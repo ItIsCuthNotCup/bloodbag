@@ -1,0 +1,62 @@
+/// Reads a CSV, works out one new value for each row on every CPU, and writes the rows with that value at the end.
+/// Replace COLUMNS, TITLE and `one_row`. csv.blood and num.blood come from `bi`: quotes, line breaks, numbers, dates.
+namespace APPNAME
+
+const COLUMNS: [str; 2] = ["text", "likes"]
+const TITLE: str = "score"
+
+/// The rule for one row. `f` has the fields of COLUMNS, in the same order, as bytes. It writes the new value:
+/// `put_number` for a number, `put_field` for text.
+pub fn one_row(f: [Vec<u8>], mut out: std.bytes.Bytes) {
+    let likes = (number(f[1].view_of()) ?? (0.0, false)).0
+    let letters: u64 = 0
+    for c in f[0] { if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { letters += 1 } }
+    put_number(mut out, letters.to_f64() + likes, 4)
+}
+
+fn part(data: [u8], from: u64, to: u64, slot: [u64]) -> (Vec<u8>, Read) {
+    let b = std.bytes.Bytes.with_capacity((to - from) * 5 / 4)
+    let read = each_row(data, from, to, slot, COLUMNS.len()) { a, z, cells =>
+        let f = [field_text(data, c) for c in cells]
+        b.push_bytes(data[a..z])   // the row as it is
+        b.push_byte(',')
+        one_row(f.view_of(), mut b)
+        b.push_byte('\n')
+    }
+    (std.bytes.Bytes.into_vec(move b), read)
+}
+
+pub fn all_rows(data: [u8]) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
+    let h = head(data)
+    let slot = Vec.filled<u64>(h.names.len(), NONE)
+    for i in 0..COLUMNS.len() { slot[column(h, COLUMNS[i])?] = i }
+    let work = parts(data, h.body, std.tasks.Tasks.width())
+    let done = std.tasks.par_map(work.view_of()) { p => part(data, p.0, p.1, slot.view_of()) }
+    if !fits(work.view_of(), [d.1 for d in done].view_of()) { done = [part(data, h.body, data.len(), slot.view_of())] }
+    let read = add_up([d.1 for d in done].view_of())
+    if read.open != NONE { fail Stop { why: "a quote opens in line ${line_of(data, read.open)} and never closes" } }
+    let end = h.body
+    while end > 0 && (data[end - 1] == '\n' || data[end - 1] == '\r') { end -= 1 }
+    let out = std.bytes.Bytes.with_capacity(data.len() * 5 / 4)
+    out.push_bytes(data[0..end])
+    out.push_str(",$TITLE\n")
+    for d in done { out.push_bytes(d.0.view_of()) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("usage: APPNAME table.csv > new.csv")
+        return 2
+    }
+    provide { std.tasks.PoolTasks } {
+        try {
+            std.sys.Stdio.write_out(all_rows(std.sys.Fs.read(args[0])?.view_of())?.view_of())?
+            0
+        } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("APPNAME: cannot read $path"); 1 }
+            Stop { why } => { std.sys.Stdio.eprintln("APPNAME: $why"); 1 }
+        }
+    }
+}

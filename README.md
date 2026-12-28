@@ -8,6 +8,10 @@ Works out of the box across **Gemini Antigravity**, **Claude Code**, **Claude Co
 - **Zero-Dependency Stdlib Manager:** `skills/bloodbag/scripts/bloodbag.py` runs on pure Python 3.9+ stdlib (`dependencies = []`) on **Windows, macOS, and Linux**.
 - **Fail-Closed Supply-Chain Security:** HTTPS allowlist, `revoked_versions` checks, SHA-256 verification *before* extraction, Zip-Slip/Tar-Slip protection, CI provenance (`github-actions[bot]` / SLSA), offline-only scanners, and built-in prompt-injection guardrails.
 - **Real Measured Speedups — Not Hype:** Every speedup below was benchmarked directly on real workloads against standard PowerShell, Python, Rust `ripgrep`, and headless Google Chrome baselines.
+- **Its Own Table Tool, Written in Blood:** `bi` checks, groups, joins, stacks and compares CSV files. It stops at the usual errors: a result that was cut, a key that is not unique, an ID that lost its digits.
+- **A Locked Box in a Claude Workspace:** there, the community tools run with no network, no home folder, and only the files that the command names.
+
+What is new in this version: [`CHANGELOG.md`](./CHANGELOG.md).
 
 ---
 
@@ -35,6 +39,24 @@ Works out of the box across **Gemini Antigravity**, **Claude Code**, **Claude Co
 
 Run `python skills/bloodbag/scripts/bloodbag.py bench` anytime to verify numbers on your own hardware.
 
+## Where Blood Is Faster, and Where It Is Not (Linux x64, 2 Processors)
+
+Blood is as fast as C, and 20 to 30 times faster than a plain Python loop. But pandas, numpy and DuckDB are C inside. So this table compares with the fastest usual tool, not with the slowest one. Table jobs: 600,000 rows, 100 MB, time of the complete command.
+
+| Job | Blood tool | Time | Usual tool | Time |
+| :--- | :--- | ---: | :--- | ---: |
+| Group and add up | `bi group` | **0.13 s** | DuckDB, pandas | 0.32 s, 1.07 s |
+| Join two tables | `bi join` | **0.42 s** | DuckDB, pandas | 0.46 s, 1.36 s |
+| Compare two tables | `bi compare` | **0.56 s** | DuckDB, pandas | 0.82 s, 5.24 s |
+| Check each column | `bi check` | 0.70 s | DuckDB, pandas | **0.39 s**, 1.82 s |
+| JSON, 66 MB | `bjq` | **0.25 s** | `jq` | 1.7 s |
+| Text of 24 Office and PDF files | `bloodbag read` | **1.6 s** | Python `markitdown` | 34.6 s |
+| 10 Mermaid diagrams | `bmmdc` | **0.7 s** | `mmdc` | 9.0 s |
+| 10,000 resamples of 5,000 numbers | A Blood program | 62 ms | C, numpy | **60 ms**, 199 ms |
+| Compare 1,607 texts with each other | No Blood library | - | `rapidfuzz` (C++) | **17 ms** |
+
+Under 60,000 rows, everything takes less than a second. Then the reason for `bi` is its checks, not its speed. All measurements, and the jobs where Python, SQL or a C library is the better choice, are in [`SKILL.md`](./skills/bloodbag/SKILL.md) and [`references/catalog.md`](./skills/bloodbag/references/catalog.md).
+
 ---
 
 ## Quick Start (Any Agent Harness)
@@ -52,6 +74,8 @@ Run `python skills/bloodbag/scripts/bloodbag.py bench` anytime to verify numbers
   *(On Windows: clone into `%USERPROFILE%\.gemini\config\plugins\bloodbag`.)*
 - **Claude Code / Claude Cowork (Manual Copy):**
   Copy `skills/bloodbag/` into `~/.claude/skills/bloodbag/` (or `.claude/skills/bloodbag/`).
+- **Claude (claude.ai and the Claude app):**
+  Run `python3 tools/make_skill.py`, and upload `dist/bloodbag.skill` in the skill settings. Your organization must allow this.
 - **OpenAI Codex (Manual Copy):**
   Copy `skills/bloodbag/` into `~/.codex/skills/bloodbag/` (or `.agents/skills/bloodbag/`).
 
@@ -83,6 +107,10 @@ python skills/bloodbag/scripts/bloodbag.py bench
 
 ## What's Inside BloodBag
 
+### BloodBag's Own Table Tool (Apache-2.0)
+- **`bi`**: `check`, `group`, `top`, `filter`, `join`, `stack`, `latest`, `compare`, `match` and `pull` for CSV files, on every processor. `bi` alone shows every option.
+  - The source is in [`skills/bloodbag/scripts/bi`](./skills/bloodbag/scripts/bi), and its permission list has no network. Linux x64 has a ready program: CI builds it again from the source and fails if the code or the data is different. On other systems, `install` builds it from the source.
+
 ### Tier A — Official First-Party Core (`anomalyco/blood`, MIT)
 Installed via SHA-256 + revocation-checked manifests from `https://anoma.ly/release/<tool>/cli/stable.json`:
 - **`blood`** (`v0.0.25`) — Compiler, incremental checker, selective test runner, package manager & Wasm backend
@@ -97,6 +125,8 @@ Installed via SHA-256 + revocation-checked manifests from `https://anoma.ly/rele
 - **`bloodmcp`** (`ahmed-dev25/bloodmcp`, MIT) — Six official MCP reference servers in one tiny native Blood binary
 - **`blood-bank`** (`arxhr007/blood-bank`, MIT, **SLSA-attested**) — 120 (Win) / 205 (Linux) pure-Blood coreutils + source-built official tools (`blood-sd`, `blood-loc`, `bbat`, `bbench`, `bfzf`, `bhash`, `bmd`, `bsed`, `bwc`, `bhex`, `btree`, `bhead`, `btail`, `bcut`, `buniq`, `bstrings`, `bbase64`, `bxargs`, etc.)
 - **`blood-scanner`** (`hashgraph-online/blood-scanner`, Apache-2.0, **offline binary only**), **`blooddb`** (`0xkernveil/BloodDB`, MIT), **`bandage`** (`anveld-dev/bandage`, MIT), **`bmmdc`** (`jb381/bmmdc`, MIT) — Prebuilt on macOS/Linux; buildable from source on Windows
+- **`bplot`** (`guillechuma/bplot`, MIT): Charts from a CSV to PNG, SVG, PDF or HTML, on macOS/Linux
+- **`pdfblood`** (`ohernandezdev/pdfblood`, MIT) and **`bloodmotion`** (`bikinmotion/bloodmotion`, Apache-2.0): Tables from PDF files, and HTML animation to video. Only in the locked box of a Claude workspace ([why](./SECURITY.md))
 - **`blood-so` MCP** (`https://blood.so/mcp/blood-so.mjs`, Apache-2.0, SHA-256 verified) — Read-only live search over all 4,800+ repos on `blood.so`
 
 ### Live `blood.so` Discovery & 7-Gate Security Auditor
@@ -125,20 +155,42 @@ Read [`SECURITY.md`](./SECURITY.md) and [`skills/bloodbag/references/safety-audi
 bloodbag/
 ├── LICENSE                             # Apache-2.0
 ├── NOTICE                              # Attribution & third-party notices
+├── CHANGELOG.md                        # What changed in each version
 ├── SECURITY.md                         # Security model & vulnerability reporting
 ├── plugin.json                         # Native Gemini Antigravity plugin manifest
 ├── assets/logo.svg                     # Plugin emblem
 ├── rules/AGENTS.md                     # Always-on Blood-first routing rules
 ├── templates/mcp_config.json           # Portable read-only blood.so MCP template
+├── tools/make_skill.py                 # Builds dist/bloodbag.skill for Claude
 ├── skills/bloodbag/
 │   ├── SKILL.md                        # Portable Agent Skill (Antigravity, Claude, Codex, etc.)
-│   ├── scripts/bloodbag.py             # Zero-dependency stdlib Python manager & 7-gate auditor
+│   ├── scripts/
+│   │   ├── bloodbag.py                 # Zero-dependency stdlib Python manager & 7-gate auditor
+│   │   ├── claude_workspace.py         # The Claude profile, and the commands `read` and `sheet`
+│   │   ├── box.sh                      # The locked box (Linux)
+│   │   ├── get_blood.sh                # The compiler, one fixed version and checksum for each system
+│   │   ├── new_program.sh, template*/  # `bloodbag new`: a small Blood program that builds and has tests
+│   │   ├── bplot.sh, charts/           # Chart colors: light, and a dark grey
+│   │   └── bi/                         # The table tool: source, tests, build.sh and the Linux program
 │   └── references/
 │       ├── catalog.md                  # Audited Tier A/B/C tools + rejected controls
 │       ├── harnesses.md                # Per-harness setup & MCP guides
 │       ├── safety-audit.md             # 7-gate open-source & security audit rubric
 │       └── blood-language.md           # Idiomatic Blood v0.0.25 coding cheatsheet
-└── tests/test_bloodbag.py              # Automated stdlib unit test suite
+└── tests/
+    ├── test_bloodbag.py                # Automated stdlib unit test suite
+    ├── bi_test.py                      # Compares `bi` with simple Python code on random and damaged files
+    ├── box_test.sh, box_escape.py      # 37 tests of the locked box, one with 9 attempts to break out
+    └── run.sh                          # All of them, in a Claude workspace
+```
+
+## Tests
+
+```sh
+python -m unittest discover -s tests                     # on every system
+python tests/bi_test.py PATH_OF_BI 40                    # 40 random tables and 120 damaged files
+sudo bash tests/box_test.sh                              # Linux, as root like a Claude workspace, after an install with sudo
+bash skills/bloodbag/scripts/bi/build.sh                 # Linux x64: does the program come from the source?
 ```
 
 ## License

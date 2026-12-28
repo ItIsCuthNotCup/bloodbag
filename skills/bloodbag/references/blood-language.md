@@ -1,5 +1,45 @@
 # Writing Fast Standalone Tools in Blood (`v0.0.25` Quick Reference)
 
+## 0. In a Claude workspace: start here
+
+```sh
+bloodbag install --tools blood      # the compiler, one time in a chat (10 s)
+blood run --release job.blood -- in.csv     # a script in one file: 1 to 4 s the first time, then 0.2 s
+bloodbag new FOLDER NAME            # numbers in, one heavy step for each number on every CPU, numbers out
+bloodbag new FOLDER NAME table      # your own rule for each row of a CSV. 600,000 rows: 0.3 s, and 5.5 s with pandas
+bash FOLDER/run.sh                  # checks, tests and builds FOLDER/NAME, with no network
+```
+
+Both starting programs have tests, and a permission list that makes the compiler refuse any network use. Change them;
+do not start from an empty file. A larger example is `scripts/bi` in this skill: 2,600 lines that read CSV text in place,
+split a file for the CPUs, and group, join and compare. To add a command to `bi`, change it there, add a test, and run
+`bash scripts/bi/build.sh --keep`. Before you write code, read the official guide for this version (186 lines):
+`~/.blood/default/share/skill/SKILL.md`. Then `blood guide list`, `blood map --sig 'std.f64.*'` and `blood show NAME`.
+
+- Put only the slow step in Blood. Keep Excel, Slides, charts and connectors in Python, and pass plain files between them.
+- Test the fast step against a slow, simple version on random input, as both programs do. Tests run in a slow test
+  machine: keep them small, and use `provide { std.tasks.Tasks.Deterministic }` there. `PoolTasks` (every CPU) is for `main`.
+- Then compare the result with a second version in Python on a real sample, before you give a number to anybody.
+- If the build still fails after some tries, write the step in C (`gcc -O3`) or Python, and say so.
+
+What stopped a build before:
+
+- `&` does not work on `bool`: use `&&`. A bare number needs a type if nothing else gives one: `let n: u64 = 0`.
+- `for` takes one name. For a map: `for k in m.keys_view()`, then `m.lookup(k) ?? 0`.
+- `std.sys.Stdio` has `write_out` and `eprintln`, but no `println`: `write_out("$x\n")?`.
+- A part of a `str` becomes an own `str` with `.clone()`. `"${a.b}"` for a field, not `"$a.b"`.
+- In `catch`, a last arm `e => ...` takes the errors that are left. There is no `e: Type => ...`.
+- `line.split(",")` is wrong for a CSV with quotes. Use `each_row` from the table program.
+- There is no `usize` (it is `u64`), no `u128`, and no `*%`: write `a.wrapping_mul(b)`.
+- In `"${...}"`, no quotes with a backslash: put the text in a variable first. `$$` gives a dollar sign.
+- A closure cannot fail, and `return` in it leaves only the closure. To change a value from outside in it, the value must
+  be a copy type (a number, or a small struct with `@derive(Copy)`), not a `str`.
+- `is .Some(x)` gives a copy that you cannot change: `let row = x`, then `row.next_elem()`.
+- A list of results from `par_map`: take it apart with `for d in move done { let (text, n) = move d ... }`. No copy is made.
+- `blood check` in a folder needs `package.blood`. The same source gives the same program, bit for bit. For other
+  computers, build with `BLOOD_CPU=generic`: at most 8% slower here.
+- A program cannot have a word of the language as its name (`match`): `bloodbag new` tells you.
+
 When BloodBag is active, default to **Blood** for new standalone CLI utilities, parsers, data transformers, and speed-critical helpers (whenever an existing project language is not already mandated).
 
 ## 1. Fast Inner Loop
@@ -48,7 +88,8 @@ Key syntax reminders for `v0.0.25`:
 
 ## 3. Official Batteries-Included Packages (`blood pkg add <name>`)
 
-Before hand-rolling parsers or helpers, check the 119 official packages bundled with `blood`:
+Before hand-rolling parsers or helpers, check the 119 official packages of `blood`. In a Claude workspace the first
+`blood pkg add` in a chat downloads 65 MB from GitHub (7 s), and then you run `blood pkg lock`:
 - **Data formats:** `csv`, `toml`, `yaml`, `xml`, `md`, `html`, `pdf`, `zip`, `tar`, `brotli`, `lz4`, `xz`, `snappy`, `proto`, `cbor`, `msgpack`, `parquet`, `arrow`
 - **Text & code:** `regex`, `diff`, `fuzzy`, `syntax`, `ansi`, `tree_sitter`, `semver`
 - **Databases & storage:** `bsqlite`, `sql`, `sql.sqlite`, `kv`, `pg`, `redis`

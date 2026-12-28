@@ -1,0 +1,403 @@
+/// `bi group`: one line for each group, with counts, sums, means, medians, rates and ratios.
+namespace bi
+
+@derive(Copy, Eq)
+pub enum How { AsIs, Fold, Year, Month, Week, Day, Band }
+
+pub struct Key { how: How, at: u64, title: str, cuts: Vec<f64> }
+
+@derive(Copy, Eq)
+pub enum What { Rows, Share, Total, Mean, Percentile, Low, High, Filled, Distinct, Rate, Ratio }
+
+pub struct Show { what: What, title: str, at: Vec<u64>, under: u64, p: f64, value: Vec<u8> }
+
+pub struct Acc { n: u64, sum: f64, under: f64, lo: f64, hi: f64, vals: Vec<f64>, seen: Set<Vec<u8>> }
+
+pub fn Acc.new() -> Acc { Acc { n: 0, sum: 0.0, under: 0.0, lo: 0.0, hi: 0.0, vals: [], seen: Set.new<Vec<u8>>() } }
+
+pub fn Acc.join(mut a: Acc, move b: Acc) {
+    if b.n > 0 {
+        a.lo = if a.n == 0 { b.lo } else { std.num.min(a.lo, b.lo) }
+        a.hi = if a.n == 0 { b.hi } else { std.num.max(a.hi, b.hi) }
+    }
+    a.n += b.n
+    a.sum += b.sum
+    a.under += b.under
+    for v in b.vals { a.vals.push(v) }
+    for s in b.seen.items_view() { let _ = a.seen.insert(s.clone()) }
+}
+
+pub struct Groups {
+    index: Map<Vec<u8>, u64>
+    keys: Vec<Vec<u8>>
+    rows: Vec<u64>
+    accs: Vec<Acc>
+    bad: Vec<u64>          // for each number to show: cells that are not numbers
+    bad_text: Vec<Vec<u8>> // and the first one of them
+    lost: Vec<u64>         // for each key: values that are not a date, or not a number for a band
+    lost_text: Vec<Vec<u8>>
+    count: Count
+    read: Read
+}
+
+const GAP: u8 = 31
+
+fn put_key(mut out: std.bytes.Bytes, k: Key, f: [u8]) {
+    match k.how {
+        .AsIs => for c in f { out.push_byte(if c == GAP { ' ' } else { c }) }
+        .Fold => {
+            let t = trim(f)
+            for c in t { out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else if c == GAP { ' ' } else { c }) }
+        }
+        .Band => {
+            if number(f) is .Some(x) {
+                let i: u64 = 0
+                while i < k.cuts.len() && x.0 >= k.cuts[i] { i += 1 }
+                out.push_byte('A' + i.to_u8())
+                if i == 0 {
+                    out.push_str("under ")
+                    put_number(mut out, k.cuts[0], 2)
+                } else {
+                    put_number(mut out, k.cuts[i - 1], 2)
+                    if i == k.cuts.len() {
+                        out.push_str("+")
+                    } else {
+                        out.push_str(" to under ")
+                        put_number(mut out, k.cuts[i], 2)
+                    }
+                }
+            }
+        }
+        _ => {
+            if day(f) is .Some(d) {
+                match k.how {
+                    .Year => put_day(mut out, d, 1)
+                    .Month => put_day(mut out, d, 2)
+                    .Week => {
+                        let n = day_number(d)
+                        put_day(mut out, from_day_number(n - (n + 2) % 7), 3)   // the Monday
+                    }
+                    _ => put_day(mut out, d, 3)
+                }
+            }
+        }
+    }
+}
+
+pub fn trim(f: [u8]) -> [u8] {
+    let a: u64 = 0
+    let b = f.len()
+    while a < b && f[a] <= ' ' { a += 1 }
+    while b > a && f[b - 1] <= ' ' { b -= 1 }
+    f[a..b]
+}
+
+/// What to group and what to show.
+pub struct Plan { keys: Vec<Key>, shows: Vec<Show>, conds: Vec<Cond> }
+
+fn group_part(data: [u8], from: u64, to: u64, s: Slots, plan: Plan) -> Groups {
+    let keys = plan.keys.view_of()
+    let shows = plan.shows.view_of()
+    let conds = plan.conds.view_of()
+    let g = Groups { index: Map.new<Vec<u8>, u64>(), keys: [], rows: [], accs: [], bad: Vec.filled<u64>(shows.len(), 0),
+        bad_text: Vec.filled<Vec<u8>>(shows.len(), Vec.new<u8>()), lost: Vec.filled<u64>(keys.len(), 0),
+        lost_text: Vec.filled<Vec<u8>>(keys.len(), Vec.new<u8>()), count: Count { hit: 0, all: 0 }, read: Read { next: 0, open: NONE, odd: 0 } }
+    let name = std.bytes.Bytes.with_capacity(64)
+    let last: u64 = 0
+    g.read = each_row(data, from, to, s.slot.view_of(), s.width) { _, _, cells =>
+        g.count.all += 1
+        if !conds.is_empty() && !passes(data, cells, conds) { return }
+        g.count.hit += 1
+        name.clear()
+        for i in 0..keys.len() {
+            if i > 0 { name.push_byte(GAP) }
+            let c = cells[keys[i].at]
+            let before = name.len()
+            if c.esc { put_key(mut name, keys[i], field_text(data, c).view_of()) } else { put_key(mut name, keys[i], data[c.a..c.b]) }
+            if name.len() == before && c.b > c.a && keys[i].how != .AsIs && keys[i].how != .Fold {
+                if g.lost[i] == 0 { g.lost_text[i] = field_text(data, c) }
+                g.lost[i] += 1
+            }
+        }
+        // Rows of one group often come together, so look at the last group first.
+        if last >= g.keys.len() || g.keys[last].view_of() != name.view_of() {
+            if g.index.index_of_slice_opt(name.view_of()) is .Some(p) {
+                last = p   // the map keeps the order in which the groups came
+            } else {
+                last = g.keys.len()
+                g.index.insert(name.view_of().to_vec(), last)
+                g.keys.push(name.view_of().to_vec())
+                g.rows.push(0)
+                for _ in 0..shows.len() { g.accs.push(Acc.new()) }
+            }
+        }
+        g.rows[last] += 1
+        for i in 0..shows.len() {
+            let show = shows[i]
+            let at = last * shows.len() + i
+            match show.what {
+                .Rows | .Share => {}
+                .Filled | .Distinct | .Rate => {
+                    let c = cells[show.at[0]]
+                    if c.b > c.a {
+                        g.accs[at].n += 1
+                        if show.what is .Distinct {
+                            let v = field_text(data, c)
+                            if !g.accs[at].seen.contains(v) { let _ = g.accs[at].seen.insert(move v) }
+                        }
+                        if show.what is .Rate && fold(trim(field_text(data, c).view_of())) == show.value { g.accs[at].sum += 1.0 }
+                    }
+                }
+                .Ratio => {
+                    let u = cells[show.under]
+                    if number(data[u.a..u.b]) is .Some(down) && down.0 > 0.0 {
+                        g.accs[at].n += 1
+                        g.accs[at].under += down.0
+                        for k in show.at {
+                            let c = cells[k]
+                            if number(data[c.a..c.b]) is .Some(x) { g.accs[at].sum += x.0 }
+                        }
+                    }
+                }
+                _ => {
+                    let c = cells[show.at[0]]
+                    if c.b > c.a {
+                        if number(data[c.a..c.b]) is .Some(x) {
+                            let v = x.0
+                            if g.accs[at].n == 0 {
+                                g.accs[at].lo = v
+                                g.accs[at].hi = v
+                            }
+                            g.accs[at].n += 1
+                            g.accs[at].sum += v
+                            if v < g.accs[at].lo { g.accs[at].lo = v }
+                            if v > g.accs[at].hi { g.accs[at].hi = v }
+                            if show.what is .Percentile { g.accs[at].vals.push(v) }
+                        } else {
+                            if g.bad[i] == 0 { g.bad_text[i] = data[c.a..c.b].to_vec() }
+                            g.bad[i] += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    g
+}
+
+/// A mean of 147217.4899 is easier to read as 147217.5.
+fn put_mean(mut out: std.bytes.Bytes, x: f64) {
+    let size = if x < 0.0 { 0.0 - x } else { x }
+    put_number(mut out, x, if size >= 1000.0 { 1 } else if size >= 100.0 { 2 } else { 4 })
+}
+
+fn put_value(mut out: std.bytes.Bytes, s: Show, mut a: Acc, rows: u64, all: u64) {
+    match s.what {
+        .Rows => out.push_u64(rows)
+        .Share => put_number(mut out, rows.to_f64() * 100.0 / all.to_f64(), 2)
+        .Filled => out.push_u64(a.n)
+        .Distinct => out.push_u64(a.seen.len())
+        .Rate => if a.n > 0 { put_number(mut out, a.sum * 100.0 / a.n.to_f64(), 2) }
+        .Ratio => if a.under > 0.0 { put_number(mut out, a.sum * 100.0 / a.under, 3) }
+        .Total => if a.n > 0 { put_number(mut out, a.sum, 4) }
+        .Mean => if a.n > 0 { put_mean(mut out, a.sum / a.n.to_f64()) }
+        .Low => if a.n > 0 { put_number(mut out, a.lo, 4) }
+        .High => if a.n > 0 { put_number(mut out, a.hi, 4) }
+        .Percentile => {
+            if a.vals.len() > 0 {
+                a.vals.sort_by { x, y => if x < y { std.Ordering.Less } else if x > y { std.Ordering.Greater } else { std.Ordering.Equal } }
+                let at = (a.vals.len() - 1).to_f64() * s.p
+                let i = at.floor().to_u64()
+                let j = std.num.min(i + 1, a.vals.len() - 1)
+                put_mean(mut out, a.vals[i] + (a.vals[j] - a.vals[i]) * (at - at.floor()))
+            }
+        }
+    }
+}
+
+/// The parts of the name of a group, as they are shown.
+fn name_parts(name: Vec<u8>, keys: [Key]) -> Vec<Vec<u8>> {
+    let out = Vec.new<Vec<u8>>()
+    let from: u64 = 0
+    for i in 0..name.len() + 1 {
+        if i < name.len() && name[i] != GAP { continue }
+        let f = name[from..i]
+        out.push((if keys[out.len()].how is .Band && f.len() > 0 { f[1..f.len()] } else { f }).to_vec())
+        from = i + 1
+    }
+    out
+}
+
+/// One line for each value of the first keys, and one column for each value of the last key.
+fn put_wide(mut out: std.bytes.Bytes, names: Vec<Vec<u8>>, order: Vec<u64>, keys: [Key], show: Show, mut accs: Vec<Acc>, rows: Vec<u64>, all: u64) {
+    let columns = Vec.new<Vec<u8>>()   // the last key with its letter for the order of bands
+    let lines = Vec.new<(Vec<u8>, Vec<Vec<u8>>)>()
+    let n = keys.len() - 1
+    for g in order {
+        let cut = names[g].len()
+        while cut > 0 && names[g][cut - 1] != GAP { cut -= 1 }
+        let last = names[g][cut..names[g].len()].to_vec()
+        if !columns.contains(last) { columns.push(move last) }
+    }
+    columns.sort_by { x, y => std.bytes.cmp(x.view_of(), y.view_of()) }
+    for g in order {
+        let cut = names[g].len()
+        while cut > 0 && names[g][cut - 1] != GAP { cut -= 1 }
+        let first = names[g][0..cut].to_vec()
+        if lines.is_empty() || lines[lines.len() - 1].0 != first { lines.push((move first, Vec.filled<Vec<u8>>(columns.len(), Vec.new<u8>()))) }
+        let b = std.bytes.Bytes.new()
+        put_value(mut b, show, mut accs[g], rows[g], all)
+        for c in 0..columns.len() {
+            if columns[c].view_of() == names[g][cut..names[g].len()] { lines[lines.len() - 1].1[c] = b.view_of().to_vec() }
+        }
+    }
+    for i in 0..n {
+        put_field(mut out, std.bytes.of_str(keys[i].title).view_of())
+        out.push_byte(',')
+    }
+    for c in 0..columns.len() {
+        if c > 0 { out.push_byte(',') }
+        let f = columns[c].view_of()
+        if f.is_empty() { out.push_str("(blank)") } else { put_field(mut out, if keys[n].how is .Band { f[1..f.len()] } else { f }) }
+    }
+    out.push_byte('\n')
+    for l in lines {
+        let parts = name_parts(l.0, keys)
+        for i in 0..n {
+            put_field(mut out, parts[i].view_of())
+            out.push_byte(',')
+        }
+        for c in 0..columns.len() {
+            if c > 0 { out.push_byte(',') }
+            out.push_bytes(l.1[c].view_of())
+        }
+        out.push_byte('\n')
+    }
+}
+
+/// How to write the table of groups. `sort_by`: the number of a value to show, or `NONE`.
+pub struct Style { total: bool, wide: bool, sort_by: u64 }
+
+pub fn group(data: [u8], h: Head, slots: Slots, plan: Plan, style: Style) -> Out needs { std.tasks.Tasks } {
+    let keys = plan.keys.view_of()
+    let shows = plan.shows.view_of()
+    let ps = parts(data, h.body, std.tasks.Tasks.width())
+    let done = std.tasks.par_map(ps.view_of()) { p => group_part(data, p.0, p.1, slots, plan) }
+    if !fits(ps.view_of(), [d.read for d in done].view_of()) {   // a quote in a strange place: read the file in one go
+        done = [group_part(data, h.body, data.len(), slots, plan)]
+    }
+    let read = add_up([d.read for d in done].view_of())
+    let result = no_out()
+    let count = Count { hit: 0, all: 0 }
+    for i in 0..keys.len() {
+        let n: u64 = 0
+        let example = ""
+        for d in done {
+            if n == 0 && d.lost[i] > 0 { example = lossy(d.lost_text[i].view_of()) }
+            n += d.lost[i]
+        }
+        if n > 0 {
+            let kind = if keys[i].how is .Band { "numbers" } else { "dates" }
+            result.notes.push("${keys[i].title}: $n values are not $kind and are in the group with no name. The first one: '$example'")
+        }
+    }
+    let k = shows.len()
+    let index = Map.new<Vec<u8>, u64>()
+    let names = Vec.new<Vec<u8>>()
+    let rows = Vec.new<u64>()
+    let accs = Vec.new<Acc>()
+    let bad = Vec.filled<u64>(k, 0)
+    let bad_text = Vec.filled<Vec<u8>>(k, Vec.new<u8>())
+    for part in move done {
+        count.hit += part.count.hit
+        count.all += part.count.all
+        for i in 0..k {
+            if bad[i] == 0 && part.bad[i] > 0 { bad_text[i] = part.bad_text[i].clone() }
+            bad[i] += part.bad[i]
+        }
+        for g in 0..part.keys.len() {
+            let at = index.lookup(part.keys[g]) ?? NONE
+            if at == NONE {
+                at = names.len()
+                index.insert(part.keys[g].clone(), at)
+                names.push(part.keys[g].clone())
+                rows.push(0)
+                for _ in 0..k { accs.push(Acc.new()) }
+            }
+            rows[at] += part.rows[g]
+            for i in 0..k { Acc.join(mut accs[at * k + i], Vec.replace(mut part.accs, g * k + i, Acc.new()) ?? Acc.new()) }
+        }
+    }
+    let all: u64 = 0
+    for r in rows { all += r }
+    let order = [i for i in 0..names.len()]
+    order.sort_by { x, y => std.bytes.cmp(names[x].view_of(), names[y].view_of()) }
+
+    let out = std.bytes.Bytes.new()
+    if style.wide {
+        put_wide(mut out, names, order, keys, shows[0], mut accs, rows, all)
+    } else {
+        for q in keys {
+            put_field(mut out, std.bytes.of_str(q.title).view_of())
+            out.push_byte(',')
+        }
+        for i in 0..k {
+            if i > 0 { out.push_byte(',') }
+            put_field(mut out, std.bytes.of_str(shows[i].title).view_of())
+        }
+        out.push_byte('\n')
+        let lines = Vec.new<(f64, Vec<u8>)>()
+        for g in order {
+            let line = std.bytes.Bytes.new()
+            for f in name_parts(names[g], keys) {
+                put_field(mut line, f.view_of())
+                line.push_byte(',')
+            }
+            let rank: f64 = 0.0
+            for i in 0..k {
+                if i > 0 { line.push_byte(',') }
+                let from = line.len()
+                put_value(mut line, shows[i], mut accs[g * k + i], rows[g], all)
+                if i == style.sort_by { rank = (number(line.view_of()[from..line.len()]) ?? (-1.0e300, false)).0 }
+            }
+            line.push_byte('\n')
+            lines.push((rank, std.bytes.Bytes.into_vec(move line)))
+        }
+        if style.sort_by != NONE {
+            lines.sort_by { x, y => if x.0 > y.0 { std.Ordering.Less } else if x.0 < y.0 { std.Ordering.Greater } else { std.Ordering.Equal } }
+        }
+        for l in lines { out.push_bytes(l.1.view_of()) }
+    }
+    if style.total {
+        for i in 0..keys.len() { out.push_str(if i == 0 { "TOTAL," } else { "," }) }
+        for i in 0..k {
+            let sum = Acc.new()
+            for g in 0..names.len() { Acc.join(mut sum, Vec.replace(mut accs, g * k + i, Acc.new()) ?? Acc.new()) }
+            if i > 0 { out.push_byte(',') }
+            put_value(mut out, shows[i], mut sum, all, all)
+        }
+        out.push_byte('\n')
+    }
+
+    for i in 0..k {
+        if bad[i] > 0 {
+            let t = std.text.from_utf8_lossy(bad_text[i].view_of())
+            result.notes.push("${shows[i].title}: ${bad[i]} cells are not numbers and are left out. The first one: '$t'")
+        }
+    }
+    let small = Map.new<Vec<u8>, u64>()
+    for g in 0..names.len() {
+        let f = fold(trim(names[g].view_of()))
+        if small.lookup(f) is .Some(o) {
+            let a = std.text.from_utf8_lossy(names[o].view_of()).replace("\u{1f}", " / ")
+            let b = std.text.from_utf8_lossy(names[g].view_of()).replace("\u{1f}", " / ")
+            result.notes.push("'$a' and '$b' are two groups, but only capitals or spaces are different. Use fold: in front of the column")
+            break
+        }
+        small.insert(move f, g)
+    }
+    if !plan.conds.is_empty() { result.notes.push("${part_of(count.hit, count.all)} rows pass --where") }
+    result.head = move out
+    judge(mut result, data, read, "")
+    result
+}

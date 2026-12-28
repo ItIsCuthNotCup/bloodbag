@@ -1,0 +1,8 @@
+// The permission list is a safety lock: without .Net and .Process the compiler refuses any network use and any other program.
+Package {
+    name: "bi"
+    entry: "bi.main"
+    toolchain: "0.0.25"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    test_caps: [.Scheduler]
+}

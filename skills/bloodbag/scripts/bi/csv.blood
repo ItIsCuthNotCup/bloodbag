@@ -1,0 +1,274 @@
+/// Reads CSV text in place: no field is copied before it is needed, and every CPU reads its own part of the file.
+namespace bi
+
+pub const NONE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// Where one field is in the file. `esc`: it has "" inside, so it must be rewritten before use.
+@derive(Copy)
+pub struct Cell { a: u64, b: u64, esc: bool }
+
+pub const EMPTY: Cell = Cell { a: 0, b: 0, esc: false }
+
+/// The names in the first row, and the place where the rows start.
+pub struct Head { names: Vec<str>, body: u64 }
+
+pub fn field_text(data: [u8], c: Cell) -> Vec<u8> {
+    if !c.esc { return data[c.a..c.b].to_vec() }
+    let out = Vec.with_capacity<u8>(c.b - c.a)
+    let i = c.a
+    while i < c.b {
+        out.push(data[i])
+        i += if data[i] == '"' { 2 } else { 1 }
+    }
+    out
+}
+
+pub fn put_field(mut out: std.bytes.Bytes, f: [u8]) {
+    let plain = f.is_empty() || (f[0] != ' ' && f[f.len() - 1] != ' ')
+    for c in f { if c == '"' || c == ',' || c == '\n' || c == '\r' { plain = false } }
+    if plain {
+        out.push_bytes(f)
+        return
+    }
+    out.push_byte('"')
+    for c in f {
+        if c == '"' { out.push_byte('"') }
+        out.push_byte(c)
+    }
+    out.push_byte('"')
+}
+
+/// How the reading of a part ended. `next`: where the next row starts. `open`: where a quote starts that never closes,
+/// or `NONE`. `odd`: the number of rows with more or fewer fields than the first row.
+@derive(Copy)
+pub struct Read { next: u64, open: u64, odd: u64 }
+
+/// Reads the rows that start in `from..to` and gives each one to `row`: its start, its end, and the wanted fields.
+/// `slot[column]` is the place of that column in the list of fields, or `NONE`.
+@inline(always)
+pub fn each_row(data: [u8], from: u64, to: u64, slot: [u64], width: u64, row: (u64, u64, [Cell]) -> ()) -> Read {
+    let n = data.len()
+    let cells = Vec.filled<Cell>(width, EMPTY)
+    let open = NONE
+    let odd: u64 = 0
+    let i = from
+    while i < to {
+        let start = i
+        let end = n
+        let col: u64 = 0
+        for k in 0..width { cells[k] = EMPTY }
+        while true {
+            let c = EMPTY
+            if i < n && data[i] == '"' {
+                i += 1
+                c.a = i
+                while i < n {
+                    i = data.find_byte(i, n, '"')
+                    if i + 1 < n && data[i + 1] == '"' {
+                        c.esc = true
+                        i += 2
+                        continue
+                    }
+                    break
+                }
+                if i >= n { open = c.a - 1 }
+                c.b = std.num.min(i, n)
+                while i < n && data[i] != ',' && data[i] != '\n' { i += 1 }
+            } else {
+                c.a = i
+                while i < n && data[i] != ',' && data[i] != '\n' { i += 1 }
+                c.b = i
+                if c.b > c.a && data[c.b - 1] == '\r' && (i >= n || data[i] == '\n') { c.b -= 1 }
+            }
+            if col < slot.len() && slot[col] != NONE { cells[slot[col]] = c }
+            col += 1
+            if i >= n { break }
+            i += 1
+            if data[i - 1] == '\n' {
+                end = i - 1
+                break
+            }
+        }
+        if end > start && data[end - 1] == '\r' { end -= 1 }
+        if end > start {   // an empty line is not a row
+            if col != slot.len() { odd += 1 }
+            row(start, end, cells.view_of())
+        }
+    }
+    Read { next: i, open, odd }
+}
+
+/// True if each part ended where the next one starts. Then the parts give the same rows as one long read.
+pub fn fits(work: [(u64, u64)], reads: [Read]) -> bool {
+    for i in 0..work.len() { if reads[i].next != work[i].1 { return false } }
+    true
+}
+
+pub fn add_up(reads: [Read]) -> Read {
+    let sum = Read { next: 0, open: NONE, odd: 0 }
+    for r in reads {
+        sum.next = r.next
+        sum.odd += r.odd
+        if r.open != NONE { sum.open = r.open }
+    }
+    sum
+}
+
+pub fn line_of(data: [u8], at: u64) -> u64 { 1 + data[0..at].count_byte('\n') }
+
+pub fn head(data: [u8]) -> Head {
+    let from: u64 = if data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF { 3 } else { 0 }   // Excel's mark
+    // The number of columns: count the commas of the first row with the row reader itself.
+    let names = Vec.new<str>()
+    let body = data.len()
+    let slot = [i for i in 0..4096]
+    let done = false
+    let read = each_row(data, from, std.num.min(from + 1, data.len()), slot.view_of(), 4096) { _, _, cells =>
+        for k in 0..4096 {
+            if k > 0 && cells[k].a == 0 { break }
+            names.push(std.text.from_utf8_lossy(field_text(data, cells[k]).view_of()).trim().clone())
+        }
+        done = true
+    }
+    if done { body = read.next }
+    Head { names, body }
+}
+
+/// Parts of the file for the CPUs. Every part starts at the start of a row.
+pub fn parts(data: [u8], from: u64, wanted: u64) -> Vec<(u64, u64)> needs { std.tasks.Tasks } {
+    let n = data.len()
+    let k = if n - from < 1_000_000 { 1 } else { wanted }
+    let cuts = [from + (n - from) / k * i for i in 0..k]
+    cuts.push(n)
+    let ids = [i for i in 0..k]
+    let quotes = std.tasks.par_map(ids.view_of()) { i =>
+        let q: u64 = 0
+        q += data[cuts[i]..cuts[i + 1]].count_byte('"')
+        q
+    }
+    let out = Vec.new<(u64, u64)>()
+    let at = from
+    let before: u64 = 0
+    for i in 1..k {
+        before += quotes[i - 1]
+        let inside = before % 2 == 1
+        let j = cuts[i]
+        while j < n && (inside || data[j] != '\n') {
+            if data[j] == '"' { inside = !inside }
+            j += 1
+        }
+        j = std.num.min(j + 1, n)
+        if j > at {
+            out.push((at, j))
+            at = j
+        }
+    }
+    if at < n || out.is_empty() { out.push((at, n)) }
+    out
+}
+
+/// The number of a column. Capitals make no difference if there is only one match.
+pub fn column(h: Head, name: str) -> u64 fails { Stop } {
+    let hit = NONE
+    for i in 0..h.names.len() {
+        if h.names[i] == name {
+            if hit != NONE { fail Stop { why: "two columns have the name '$name'. Give one of them another name in the first line" } }
+            hit = i
+        }
+    }
+    if hit != NONE { return hit }
+    let small = fold(std.bytes.of_str(name).view_of())
+    for i in 0..h.names.len() {
+        if fold(std.bytes.of_str(h.names[i]).view_of()) == small {
+            if hit != NONE { fail Stop { why: "two columns have a name like '$name', and only the capitals are different" } }
+            hit = i
+        }
+    }
+    if hit == NONE {
+        let all = std.text.join(h.names, ", ")
+        fail Stop { why: "there is no column '$name'. The columns are: $all" }
+    }
+    hit
+}
+
+pub struct Stop { why: str }
+
+/// ASCII capitals become small letters.
+pub fn fold(s: [u8]) -> Vec<u8> { [if c >= 'A' && c <= 'Z' { c + 32 } else { c } for c in s] }
+
+/// Makes a normal CSV of the other shapes that programs write: UTF-16, and tabs or semicolons between the fields.
+/// The answer is empty if the text is a normal CSV already. The second part tells what was done.
+pub fn as_csv(data: [u8]) -> (Vec<u8>, str) {
+    let wide = data.len() >= 2 && ((data[0] == 0xFF && data[1] == 0xFE) || (data[0] == 0xFE && data[1] == 0xFF))
+    let text = if wide { from_utf16(data[2..data.len()], data[0] == 0xFF) } else { Vec.new<u8>() }
+    let t = if wide { text.view_of() } else { data }
+    let commas: u64 = 0
+    let tabs: u64 = 0
+    let semis: u64 = 0
+    let quoted = false
+    for c in t {
+        if c == '"' { quoted = !quoted }
+        if quoted { continue }
+        if c == '\n' { break }
+        if c == ',' { commas += 1 }
+        if c == '\t' { tabs += 1 }
+        if c == ';' { semis += 1 }
+    }
+    let sep: u8 = if tabs > commas { '\t' } else if semis > 0 && commas == 0 { ';' } else { ',' }
+    if sep == ',' { return (text, if wide { "the file is UTF-16. It was read as such" } else { "" }) }
+    let out = std.bytes.Bytes.with_capacity(t.len() + t.len() / 8)
+    let n = t.len()
+    let i: u64 = if n >= 3 && t[0] == 0xEF && t[1] == 0xBB && t[2] == 0xBF { 3 } else { 0 }
+    while i < n {
+        let a = i
+        if t[i] == '"' {
+            i += 1
+            while i < n && (t[i] != '"' || (i + 1 < n && t[i + 1] == '"')) { i += if t[i] == '"' { 2 } else { 1 } }
+            i = std.num.min(i + 1, n)
+            out.push_bytes(t[a..i])   // a field in quotes stays as it is
+            while i < n && t[i] != sep && t[i] != '\n' { i += 1 }
+        } else {
+            while i < n && t[i] != sep && t[i] != '\n' { i += 1 }
+            let b = if i > a && t[i - 1] == '\r' { i - 1 } else { i }
+            put_field(mut out, t[a..b])
+        }
+        if i < n {
+            out.push_byte(if t[i] == '\n' { '\n' } else { ',' })
+            i += 1
+        }
+    }
+    (std.bytes.Bytes.into_vec(move out), if sep == ';' { "the fields are separated with semicolons, so 1,5 can mean one and a half" } else { "the fields are separated with tabs. The file was read as such" })
+}
+
+fn from_utf16(data: [u8], small_first: bool) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(data.len())
+    let high: u32 = 0
+    for k in 0..data.len() / 2 {
+        let a = data[k * 2].to_u32()
+        let b = data[k * 2 + 1].to_u32()
+        let u = if small_first { b * 256 + a } else { a * 256 + b }
+        if u >= 0xD800 && u < 0xDC00 {
+            high = u
+            continue
+        }
+        let low = u >= 0xDC00 && u < 0xE000
+        let c = if low && high > 0 { 0x10000 + (high - 0xD800) * 1024 + (u - 0xDC00) } else if low { 0xFFFD } else { u }
+        high = 0
+        if c < 0x80 {
+            out.push(c.to_u8())
+        } else if c < 0x800 {
+            out.push((0xC0 + c / 64).to_u8())
+            out.push((0x80 + c % 64).to_u8())
+        } else if c < 0x10000 {
+            out.push((0xE0 + c / 4096).to_u8())
+            out.push((0x80 + c / 64 % 64).to_u8())
+            out.push((0x80 + c % 64).to_u8())
+        } else {
+            out.push((0xF0 + c / 262144).to_u8())
+            out.push((0x80 + c / 4096 % 64).to_u8())
+            out.push((0x80 + c / 64 % 64).to_u8())
+            out.push((0x80 + c % 64).to_u8())
+        }
+    }
+    out
+}
