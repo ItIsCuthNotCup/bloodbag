@@ -32,9 +32,9 @@ Per `anomalyco/blood`'s security policy, Blood `0.x` crypto (`std.crypto`, `std.
 
 ### Gate 6 — Static Source & Telemetry Scan
 Inspect core `.blood`, C, workflow, and installer files for:
-- Unexpected outbound endpoints, analytics SDKs, or report uploaders (e.g., separate online-upload binaries like `blood-scanner-online` must be excluded while keeping the offline `blood-scanner` binary).
-- Credential harvesting (`~/.ssh`, `~/.aws`, browser cookie stores, Keychain) unless the tool is an explicitly offline secret-redaction guardrail like `bloodwall`.
-- Raw `std.Unsafe` usage or unreviewed `curl ... | sh` execution inside runtime code.
+- Unexpected outbound endpoints, analytics SDKs, or remote report-submission binaries (e.g., separate online-reporting binaries like `blood-scanner-online` must be excluded while keeping the offline `blood-scanner` binary).
+- Reading user SSH keys, cloud credential directories, browser cookie stores, or OS keychains unless the tool is an explicitly offline redaction guardrail like `bloodwall`.
+- Raw `std.Unsafe` usage or unreviewed remote scripts piped directly into a shell interpreter inside runtime code.
 - When offline `blood-scanner` is installed, run `blood-scanner <dir>` on any newly cloned candidate before compiling.
 
 ### Gate 7 — Prompt-Injection & Host-Safety Firewall
