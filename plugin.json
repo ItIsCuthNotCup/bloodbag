@@ -1,0 +1,14 @@
+{
+  "name": "bloodbag",
+  "displayName": "BloodBag",
+  "version": "1.0.0",
+  "description": "Audit, safely install, and default your coding agent's language and CLI/MCP tools to verified open-source Blood tools from blood.so and anomalyco/blood.",
+  "logo": "assets/logo.svg",
+  "homepage": "https://github.com/ItIsCuthNotCup/bloodbag",
+  "repository": "https://github.com/ItIsCuthNotCup/bloodbag",
+  "suggestedPrompts": [
+    "Set up BloodBag: install verified Blood tools and configure this workspace to use them by default",
+    "Discover and security-audit fast open-source Blood CLI tools on blood.so for PDF and JSON workflows",
+    "Benchmark installed Blood tools against standard shell and Python baselines on this machine"
+  ]
+}

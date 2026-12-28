@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile-check Python scripts
+        run: python -m py_compile skills/bloodbag/scripts/bloodbag.py tests/test_bloodbag.py
+      - name: Run unit test suite
+        run: python -m unittest discover -s tests -v
+      - name: Validate manifests & skill frontmatter
+        run: |
+          python -c "
+          import json, pathlib
+          p = json.loads(pathlib.Path('plugin.json').read_text(encoding='utf-8'))
+          assert p['name'] == 'bloodbag'
+          m = json.loads(pathlib.Path('templates/mcp_config.json').read_text(encoding='utf-8'))
+          assert 'mcpServers' in m
+          skill = pathlib.Path('skills/bloodbag/SKILL.md').read_text(encoding='utf-8')
+          assert skill.startswith('---\nname: bloodbag\n')
+          print('All manifests and SKILL.md valid.')
+          "
+      - name: Smoke-test CLI help and dry-run
+        run: |
+          python skills/bloodbag/scripts/bloodbag.py --help
+          python skills/bloodbag/scripts/bloodbag.py install --profile core --dry-run

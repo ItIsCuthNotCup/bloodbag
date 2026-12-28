@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "blood-so": {
+      "command": "node",
+      "args": [
+        "<PATH_TO_BLOOD_SO_MJS>"
+      ],
+      "description": "Official read-only blood.so directory MCP server (SHA-256 verified by bloodbag.py install --include-mcp; requires Node >= 22.23)"
+    }
+  }
+}

@@ -1,0 +1,24 @@
+BloodBag
+Copyright 2026 BloodBag Contributors
+
+This product is licensed under the Apache License, Version 2.0.
+
+BloodBag references, audits, and helps install independent open-source software
+maintained by their respective authors under their own OSI-approved licenses:
+
+- Blood compiler & first-party CLI apps (anomalyco/blood): MIT License
+- Blood Browser (context-dot-dev/blood-browser): MIT License
+- uq (kaumnen/uq): MIT License
+- bloody-markitdown (pcstyleorg/bloody-markitdown): MIT License
+- spoor (Zozi96/spoor): MIT License
+- bloodwall (yanstd888/bloodwall): MIT License
+- bloodmcp (ahmed-dev25/bloodmcp): MIT License
+- blood-bank (arxhr007/blood-bank): MIT License
+- blood-scanner (hashgraph-online/blood-scanner): Apache License 2.0
+- BloodDB (0xkernveil/BloodDB): MIT License
+- bandage (anveld-dev/bandage): MIT License
+- bmmdc (jb381/bmmdc): MIT License
+- blood.so directory MCP server (https://blood.so/mcp/): Apache License 2.0 / MIT
+
+BloodBag does not bundle third-party binaries in this repository; users fetch
+verified releases directly from upstream official release channels.

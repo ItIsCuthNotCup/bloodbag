@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.blood/
+dist/
+build/
+*.mp4
+*.mov
+*.zip
+*.tar.gz
+*.exe
+.DS_Store
+Thumbs.db
