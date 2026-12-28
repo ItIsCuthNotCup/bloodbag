@@ -38,7 +38,7 @@ HERE = Path(__file__).resolve().parent
 # Our own table tool: scripts/bi has the source, the program that was built from it, and build.sh, which proves that
 # they belong together. It has no network functions: the compiler refuses them (package.blood).
 OWN = ["bi"]
-BI_SHA256 = "8f554474ada9658ab585936a98c5167f6883c347b4994f0f6d7d82c7bf404889"
+BI_SHA256 = "f84f736b6215af6ab1499f107855ee0e1f23c3334006809cc5d6c39b3b9976e3"
 
 # These run directly. Made by the authors of Blood, or blood-bank programs that have no network functions.
 DIRECT = (
