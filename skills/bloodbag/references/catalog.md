@@ -59,7 +59,7 @@ Good open-source repositories where releases were manually uploaded without CI p
 | `AndreaGriffiths11/blood-mcp` | MIT | Pure-Blood Blood compiler diagnostics MCP server | CI release lacks `SHA256SUMS` file |
 | `haalp/paint2blood` | MIT | Differential function porter (Python/Go/TS/Rust -> Blood) with parity checks | No binary release assets (build with `blood build`) |
 | `nateships/hemodiff` | GPL-3.0 | Multi-format diff (text, Git, images, PDF, CSV, JSON, YAML, TOML, SQLite, zip, tar, hex) | CI release lacks `SHA256SUMS`; copyleft GPL-3.0 |
-| `tryalan-ai/bpip` | MIT | Drop-in `pip` in Blood | Uses C libcurl FFI (`native/bpip_curl.c`); audit C sources before building |
+| `tryalan-ai/bpip` | MIT | Drop-in `pip` in Blood | Uses native C HTTP bindings (`native/bpip_curl.c`); audit C sources before building |
 | `Thimorrow/bloodwright` | Apache-2.0 | Native Playwright driver in Blood (95 `.blood` files + tests) | Release tarball uploaded manually without `SHA256SUMS` |
 | `kllymx/firecrawl-blood` | AGPL-3.0 | Local Firecrawl-style scrape/crawl/map CLI | Manual release upload + uses pre-alpha Blood `http`/`tls`; copyleft AGPL-3.0 |
 
