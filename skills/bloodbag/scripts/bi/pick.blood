@@ -1,0 +1,237 @@
+/// `--where`, `bi filter` and `bi top`: which rows to use.
+namespace bi
+
+@derive(Copy, Eq)
+pub enum Sign { Is, IsNot, Has, HasNot, More, AtLeast, Less, AtMost }
+
+/// One condition, such as views>=1000. `x`: the value as a number, or as a day if `dated`.
+pub struct Cond { at: u64, sign: Sign, text: Vec<u8>, numeric: bool, dated: bool, x: f64 }
+
+const SAFE: f64 = 9.0e15   // larger whole numbers (IDs) lose their last digits as a number, so they are compared as text
+
+pub fn read_cond(h: Head, mut s: Slots, spec: str) -> Cond fails { Stop } {
+    let b = std.bytes.of_str(spec).view_of()
+    let i: u64 = 0
+    while i < b.len() && !(b[i] == '=' || b[i] == '!' || b[i] == '<' || b[i] == '>' || b[i] == '~') { i += 1 }
+    if i == 0 || i >= b.len() { fail Stop { why: "write --where 'views>=1000'. The signs are = != ~ !~ > >= < <=" } }
+    let two = i + 1 < b.len() && (b[i + 1] == '=' || (b[i] == '!' && b[i + 1] == '~'))
+    let sign = match b[i] {
+        '=' => Sign.Is
+        '~' => Sign.Has
+        '>' => if two { Sign.AtLeast } else { Sign.More }
+        '<' => if two { Sign.AtMost } else { Sign.Less }
+        _ => {
+            if !two { fail Stop { why: "after ! comes = or ~" } }
+            if b[i + 1] == '~' { Sign.HasNot } else { Sign.IsNot }
+        }
+    }
+    let text = trim(b[(if two { i + 2 } else { i + 1 })..b.len()])
+    let c = Cond { at: s.at(h, spec[0..i].trim())?, sign, text: fold(text), numeric: false, dated: false, x: 0.0 }
+    if number(text) is .Some(v) {
+        c.numeric = v.0 < SAFE && v.0 > 0.0 - SAFE
+        c.x = v.0
+    } else if day(text) is .Some(d) {
+        c.dated = true
+        c.x = day_number(d).to_f64()
+    }
+    if !c.numeric && !c.dated && (sign is .More || sign is .AtLeast || sign is .Less || sign is .AtMost) {
+        fail Stop { why: "'$spec' needs a number or a date such as 2026-12-01" }
+    }
+    c
+}
+
+fn Cond.same(c: Cond, f: [u8]) -> bool {
+    if c.numeric && number(f) is .Some(v) { return v.0 == c.x }
+    if c.dated && c.text.len() == 10 && day(f) is .Some(d) { return day_number(d).to_f64() == c.x }
+    if f.len() != c.text.len() { return false }
+    for i in 0..f.len() {
+        let b = f[i]
+        if (if b >= 'A' && b <= 'Z' { b + 32 } else { b }) != c.text[i] { return false }
+    }
+    true
+}
+
+fn Cond.inside(c: Cond, f: [u8]) -> bool {
+    let k = c.text.len()
+    if k == 0 { return true }
+    if f.len() < k { return false }
+    for a in 0..f.len() - k + 1 {
+        let i: u64 = 0
+        while i < k {
+            let b = f[a + i]
+            if (if b >= 'A' && b <= 'Z' { b + 32 } else { b }) != c.text[i] { break }
+            i += 1
+        }
+        if i == k { return true }
+    }
+    false
+}
+
+/// True if the row has all of the conditions. A blank field is never more or less than a number or a date.
+pub fn passes(data: [u8], cells: [Cell], conds: [Cond]) -> bool {
+    for c in conds {
+        let cell = cells[c.at]
+        let own = if cell.esc { field_text(data, cell) } else { Vec.new<u8>() }
+        let f = trim(if cell.esc { own.view_of() } else { data[cell.a..cell.b] })
+        let ok = match c.sign {
+            .Is => c.same(f)
+            .IsNot => !c.same(f)
+            .Has => c.inside(f)
+            .HasNot => !c.inside(f)
+            _ => {
+                let v: f64 = 0.0
+                if c.numeric {
+                    if number(f) is .Some(x) { v = x.0 } else { return false }
+                } else {
+                    if day(f) is .Some(d) { v = day_number(d).to_f64() } else { return false }
+                }
+                match c.sign {
+                    .More => v > c.x
+                    .AtLeast => v >= c.x
+                    .Less => v < c.x
+                    _ => v <= c.x
+                }
+            }
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+/// Writes the chosen columns of one row, or the row as it is if `take` is empty.
+fn put_row(mut out: std.bytes.Bytes, data: [u8], a: u64, z: u64, cells: [Cell], take: [u64]) {
+    if take.is_empty() {
+        out.push_bytes(data[a..z])
+    } else {
+        for i in 0..take.len() {
+            if i > 0 { out.push_byte(',') }
+            let c = cells[take[i]]
+            if c.esc { put_field(mut out, field_text(data, c).view_of()) } else { put_field(mut out, data[c.a..c.b]) }
+        }
+    }
+    out.push_byte('\n')
+}
+
+fn put_names(mut out: std.bytes.Bytes, data: [u8], names: [str]) {
+    if names.is_empty() { out.push_bytes(head_line(data)) }
+    for i in 0..names.len() {
+        if i > 0 { out.push_byte(',') }
+        put_field(mut out, std.bytes.of_str(names[i]).view_of())
+    }
+    out.push_byte('\n')
+}
+
+@derive(Copy)
+struct Count { hit: u64, all: u64 }
+
+fn filter_part(data: [u8], from: u64, to: u64, s: Slots, conds: [Cond], take: [u64]) -> (Vec<u8>, Count, Read) {
+    let b = std.bytes.Bytes.new()
+    let n = Count { hit: 0, all: 0 }
+    let read = each_row(data, from, to, s.slot.view_of(), s.width) { a, z, cells =>
+        n.all += 1
+        if passes(data, cells, conds) {
+            n.hit += 1
+            put_row(mut b, data, a, z, cells, take)
+        }
+    }
+    (std.bytes.Bytes.into_vec(move b), n, read)
+}
+
+/// The rows that have the conditions, with all columns or only those of `take`.
+pub fn filter(data: [u8], h: Head, s: Slots, conds: [Cond], take: [u64], names: [str]) -> Out needs { std.tasks.Tasks } {
+    let out = no_out()
+    put_names(mut out.head, data, names)
+    let work = parts(data, h.body, std.tasks.Tasks.width())
+    let done = std.tasks.par_map(work.view_of()) { p => filter_part(data, p.0, p.1, s, conds, take) }
+    if !fits(work.view_of(), [d.2 for d in done].view_of()) { done = [filter_part(data, h.body, data.len(), s, conds, take)] }
+    let read = add_up([d.2 for d in done].view_of())
+    let n = Count { hit: 0, all: 0 }
+    for d in move done {
+        let (text, own, _) = move d
+        n.hit += own.hit
+        n.all += own.all
+        out.body.push(move text)
+    }
+    if !conds.is_empty() { out.notes.push("${part_of(n.hit, n.all)} rows pass --where") }
+    judge(mut out, data, read, "")
+    out
+}
+
+struct Line { x: f64, text: Vec<u8>, a: u64, z: u64, own: u64 }
+
+/// The rows with the largest values of one column, or the smallest: for all rows, or for each value of `per`.
+pub fn top(data: [u8], h: Head, s: Slots, conds: [Cond], by: u64, per: u64, count: u64, low: bool, take: [u64], names: [str]) -> Out {
+    let out = no_out()
+    put_names(mut out.head, data, names)
+    let lines = Vec.new<Line>()
+    let groups = Map.new<Vec<u8>, u64>()
+    let first = Vec.new<Vec<u8>>()
+    let blank: u64 = 0
+    let texts: u64 = 0
+    let n = Count { hit: 0, all: 0 }
+    let read = each_row(data, h.body, data.len(), s.slot.view_of(), s.width) { a, z, cells =>
+        n.all += 1
+        if passes(data, cells, conds) {
+            n.hit += 1
+            let c = cells[by]
+            let f = trim(data[c.a..c.b])
+            if f.is_empty() {
+                blank += 1
+            } else {
+                let line = Line { x: 0.0, text: [], a, z, own: 0 }
+                if number(f) is .Some(v) {
+                    line.x = v.0
+                } else {
+                    texts += 1
+                }
+                line.text = f.to_vec()
+                if per != NONE {
+                    let g = cells[per]
+                    let k = fold(trim(field_text(data, g).view_of()))
+                    if groups.index_of_slice_opt(k.view_of()) is .Some(p) {
+                        line.own = p
+                    } else {
+                        line.own = groups.len()
+                        first.push(k.clone())
+                        groups.insert(move k, line.own)
+                    }
+                }
+                lines.push(move line)
+            }
+        }
+    }
+    // Numbers are compared as numbers. If one value is not a number, all values are compared as text: right for dates.
+    let numeric = texts == 0
+    let order = [i for i in 0..lines.len()]
+    order.sort_by { p, q =>
+        let x = lines[p]
+        let y = lines[q]
+        if x.own != y.own { return std.bytes.cmp(first[x.own].view_of(), first[y.own].view_of()) }
+        let c = if !numeric { std.bytes.cmp(x.text.view_of(), y.text.view_of()) } else if x.x < y.x { std.Ordering.Less } else if x.x > y.x { std.Ordering.Greater } else { std.Ordering.Equal }
+        if c == std.Ordering.Equal { return order_of(p, q) }
+        if (c == std.Ordering.Less) == low { std.Ordering.Less } else { std.Ordering.Greater }
+    }
+    let b = std.bytes.Bytes.new()
+    let run: u64 = 0
+    let last = NONE
+    let cut: u64 = 0
+    for i in order {
+        let l = lines[i]
+        if l.own != last {
+            last = l.own
+            run = 0
+        }
+        run += 1
+        if run > count {
+            cut += 1
+            continue
+        }
+        let _ = each_row(data, l.a, l.a + 1, s.slot.view_of(), s.width) { a, z, cells => put_row(mut b, data, a, z, cells, take) }
+    }
+    out.body.push(std.bytes.Bytes.into_vec(move b))
+    if !conds.is_empty() { out.notes.push("${part_of(n.hit, n.all)} rows pass --where") }
+    if blank > 0 { out.notes.push("$blank rows have no value to compare and are left out") }
+    if texts > 0 && texts < lines.len() { out.notes.push("$texts of ${lines.len()} values are not numbers, so all values are compared as text") }
+    judge(mut out, data, read, "")
+    out
+}

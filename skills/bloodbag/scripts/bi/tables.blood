@@ -1,0 +1,373 @@
+/// `bi join`, `bi stack`, `bi latest` and `bi compare`: whole rows go through as they are in the file.
+namespace bi
+
+pub struct Out { head: std.bytes.Bytes, body: Vec<Vec<u8>>, notes: Vec<str>, stop: str }
+
+fn no_out() -> Out { Out { head: std.bytes.Bytes.new(), body: [], notes: [], stop: "" } }
+
+fn lossy(f: [u8]) -> str { std.text.from_utf8_lossy(f) }
+
+fn key_of(data: [u8], c: Cell) -> Vec<u8> {
+    if c.esc { trim(field_text(data, c).view_of()).to_vec() } else { trim(data[c.a..c.b]).to_vec() }
+}
+
+/// Says what was wrong in a file. A quote that never closes stops the command: the rows after it are lost.
+pub fn judge(mut out: Out, data: [u8], r: Read, which: str) {
+    if r.open != NONE {
+        out.stop = "a quote opens in line ${line_of(data, r.open)}$which and never closes, so all rows after it are lost. Repair the file or export it again"
+    }
+    if r.odd > 0 { out.notes.push("${r.odd} rows$which have more or fewer fields than the first row, so values can be in a wrong column. Run bi check") }
+}
+
+/// "42 of 60 (70%)"
+fn part_of(n: u64, all: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_u64(n)
+    b.push_str(" of ")
+    b.push_u64(all)
+    b.push_str(" (")
+    put_number(mut b, if all == 0 { 0.0 } else { n.to_f64() * 100.0 / all.to_f64() }, 1)
+    b.push_str("%)")
+    lossy(b.view_of())
+}
+
+/// The rows of a file by key: the text of the key, and where the row starts and ends.
+pub struct Index { at: Map<Vec<u8>, u64>, rows: Vec<(u64, u64)>, twice: u64, example: str, blank: u64, total: u64, read: Read }
+
+pub fn index(data: [u8], h: Head, key: u64) -> Index {
+    let slot = Vec.filled<u64>(h.names.len(), NONE)
+    slot[key] = 0
+    let x = Index { at: Map.new<Vec<u8>, u64>(), rows: [], twice: 0, example: "", blank: 0, total: 0, read: Read { next: 0, open: NONE, odd: 0 } }
+    x.read = each_row(data, h.body, data.len(), slot.view_of(), 1) { a, b, c =>
+        x.total += 1
+        let plain = if c[0].esc { EMPTY } else { c[0] }
+        let k = trim(data[plain.a..plain.b])
+        if k.is_empty() && !c[0].esc {
+            x.blank += 1
+        } else {
+            let own = if c[0].esc { key_of(data, c[0]) } else { k.to_vec() }
+            if x.at.contains(own) {
+                if x.twice == 0 { x.example = lossy(own.view_of()) }
+                x.twice += 1
+            } else {
+                x.at.insert(move own, x.rows.len())
+                x.rows.push((a, b))
+            }
+        }
+    }
+    x
+}
+
+fn join_part(left: [u8], from: u64, to: u64, slot: [u64], x: Index, text: [u8], ends: [u64], blank: [u8]) -> (Vec<u8>, Count, Cell, Read) {
+    let b = std.bytes.Bytes.with_capacity((to - from) * 5 / 4)
+    let n = Count { hit: 0, all: 0 }
+    let miss = EMPTY
+    let read = each_row(left, from, to, slot, 1) { a, z, c =>
+        n.all += 1
+        b.push_bytes(left[a..z])
+        let own = if c[0].esc { key_of(left, c[0]) } else { Vec.new<u8>() }
+        let k = if c[0].esc { own.view_of() } else { trim(left[c[0].a..c[0].b]) }
+        let at = x.at.index_of_slice_opt(k) ?? NONE
+        if at == NONE {
+            if miss.b == 0 { miss = c[0] }
+            b.push_bytes(blank)
+        } else {
+            n.hit += 1
+            b.push_bytes(text[ends[at]..ends[at + 1]])
+        }
+        b.push_byte('\n')
+    }
+    (std.bytes.Bytes.into_vec(move b), n, miss, read)
+}
+
+/// Adds columns of `right` to each row of `left`. The key must be unique in `right`: a double key would count rows twice.
+pub fn join(left: [u8], lh: Head, lkey: u64, right: [u8], rh: Head, rkey: u64, take: [u64], first: bool) -> Out needs { std.tasks.Tasks } {
+    let out = no_out()
+    let x = index(right, rh, rkey)
+    if x.twice > 0 {
+        let what = "the key is not unique in the second file: ${x.twice} rows repeat a key, for example '${x.example}'"
+        if !first {
+            out.stop = "$what. A join would count rows twice. Use bi latest on the second file first, or --first"
+            return out
+        }
+        out.notes.push("$what. Only the first row of each key is used")
+    }
+    // The text to add, one piece for each row on the right.
+    let rslot = Vec.filled<u64>(rh.names.len(), NONE)
+    for i in 0..take.len() { rslot[take[i]] = i }
+    let text = std.bytes.Bytes.new()
+    let ends = Vec.with_capacity<u64>(x.rows.len() + 1)
+    ends.push(0)
+    for r in x.rows {
+        let _ = each_row(right, r.0, r.0 + 1, rslot.view_of(), take.len()) { _, _, c =>
+            for i in 0..take.len() {
+                text.push_byte(',')
+                if c[i].esc { put_field(mut text, field_text(right, c[i]).view_of()) } else { put_field(mut text, right[c[i].a..c[i].b]) }
+            }
+        }
+        ends.push(text.len())
+    }
+    out.head.push_bytes(head_line(left))
+    for t in take {
+        out.head.push_byte(',')
+        let name = rh.names[t].clone()
+        for n in lh.names { if n == name { name = "${rh.names[t]}_2" } }
+        put_field(mut out.head, std.bytes.of_str(name).view_of())
+    }
+    out.head.push_byte('\n')
+    let lslot = Vec.filled<u64>(lh.names.len(), NONE)
+    lslot[lkey] = 0
+    let work = parts(left, lh.body, std.tasks.Tasks.width())
+    let blank = std.bytes.Bytes.new()
+    for _ in 0..take.len() { blank.push_byte(',') }
+    let done = std.tasks.par_map(work.view_of()) { p => join_part(left, p.0, p.1, lslot.view_of(), x, text.view_of(), ends.view_of(), blank.view_of()) }
+    if !fits(work.view_of(), [d.3 for d in done].view_of()) { done = [join_part(left, lh.body, left.len(), lslot.view_of(), x, text.view_of(), ends.view_of(), blank.view_of())] }
+    let read = add_up([d.3 for d in done].view_of())
+    let hit: u64 = 0
+    let all: u64 = 0
+    let miss = EMPTY
+    for d in move done {
+        let (text, n, lost, _) = move d
+        hit += n.hit
+        all += n.all
+        if miss.b == 0 { miss = lost }
+        out.body.push(move text)
+    }
+    out.notes.push("${part_of(hit, all)} rows found their key in the second file")
+    if hit < all { out.notes.push("${all - hit} rows did not, for example '${lossy(key_of(left, miss).view_of())}'. Their new columns are blank") }
+    judge(mut out, right, x.read, " of the second file")
+    if out.stop.is_empty() { judge(mut out, left, read, " of the first file") }
+    out
+}
+
+/// All rows of some files in one table. Columns are matched by name. The last column tells the file of each row.
+pub fn stack(files: [Vec<u8>], names: [str]) -> Out needs { std.tasks.Tasks } {
+    let out = no_out()
+    let heads = [head(f.view_of()) for f in files]
+    let all = Vec.new<str>()
+    for h in heads { for n in h.names { if !all.contains(n) { all.push(n.clone()) } } }
+    let width = all.len()
+    let ids = [i for i in 0..files.len()]
+    let done = std.tasks.par_map(ids.view_of()) { i =>
+        let data = files[i].view_of()
+        let own = heads[i].names
+        let slot = [place(all, n) for n in own]
+        let same = own.len() == width
+        for j in 0..slot.len() { if slot[j] != j { same = false } }
+        let b = std.bytes.Bytes.with_capacity(data.len() * 9 / 8)
+        let rows: u64 = 0
+        let read = each_row(data, heads[i].body, data.len(), slot.view_of(), width) { a, z, c =>
+            rows += 1
+            if same {
+                b.push_bytes(data[a..z])
+            } else {
+                for k in 0..width {
+                    if k > 0 { b.push_byte(',') }
+                    if c[k].esc { put_field(mut b, field_text(data, c[k]).view_of()) } else { put_field(mut b, data[c[k].a..c[k].b]) }
+                }
+            }
+            b.push_byte(',')
+            put_field(mut b, std.bytes.of_str(names[i]).view_of())
+            b.push_byte('\n')
+        }
+        (std.bytes.Bytes.into_vec(move b), rows, read)
+    }
+    for n in all {
+        put_field(mut out.head, std.bytes.of_str(n).view_of())
+        out.head.push_byte(',')
+    }
+    out.head.push_str(if all.contains("file") { "file_2\n" } else { "file\n" })
+    for i in 0..files.len() {
+        let lost = Vec.new<str>()
+        for n in all { if !heads[i].names.contains(n) { lost.push(n.clone()) } }
+        let more = if lost.is_empty() { "" } else { ". It has no ${std.text.join(lost, ", ")}: blank" }
+        out.notes.push("${names[i]}: ${done[i].1} rows$more")
+        if out.stop.is_empty() { judge(mut out, files[i].view_of(), done[i].2, " of ${names[i]}") }
+    }
+    for d in move done {
+        let (text, _, _) = move d
+        out.body.push(move text)
+    }
+    out
+}
+
+fn place(all: Vec<str>, name: str) -> u64 {
+    for i in 0..all.len() { if all[i] == name { return i } }
+    NONE
+}
+
+/// The first line of a file, as it is.
+pub fn head_line(data: [u8]) -> [u8] {
+    let from: u64 = if data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF { 3 } else { 0 }
+    let end = data.len()
+    let _ = each_row(data, from, std.num.min(from + 1, data.len()), [], 0) { _, z, _ => end = z }
+    data[from..end]
+}
+
+/// Which of two fields is later: numbers as numbers, everything else as text.
+fn later(a: [u8], b: [u8]) -> std.Ordering {
+    if number(a) is .Some(x) && number(b) is .Some(y) {
+        if x.0 >= SAFE && y.0 >= SAFE && a.len() == b.len() { return std.bytes.cmp(a, b) }   // long IDs
+        return if x.0 < y.0 { std.Ordering.Less } else if x.0 > y.0 { std.Ordering.Greater } else { std.Ordering.Equal }
+    }
+    if day(a) is .Some(x) && day(b) is .Some(y) && (a[4] != '-' || b[4] != '-') {
+        return order_of(day_number(x), day_number(y))
+    }
+    std.bytes.cmp(a, b)
+}
+
+/// One row for each key: the row with the latest (or largest) value of `by`. The order of the file stays.
+pub fn latest(data: [u8], h: Head, key: u64, by: u64) -> Out {
+    let out = no_out()
+    out.head.push_bytes(head_line(data))
+    out.head.push_byte('\n')
+    let slot = Vec.filled<u64>(h.names.len(), NONE)
+    slot[key] = 0
+    let two: u64 = if by == key { 1 } else { 2 }
+    if by != key { slot[by] = 1 }
+    let at = Map.new<Vec<u8>, u64>()
+    let best = Vec.new<(u64, u64, Cell)>()   // the row, and its value
+    let all: u64 = 0
+    let blank: u64 = 0
+    let read = each_row(data, h.body, data.len(), slot.view_of(), two) { a, b, c =>
+        all += 1
+        let k = key_of(data, c[0])
+        let v = c[two - 1]
+        if k.is_empty() {
+            blank += 1
+            best.push((a, b, v))
+        } else if at.index_of_slice_opt(k.view_of()) is .Some(_) {
+            let i = at.lookup(k) ?? 0
+            let old = best[i].2
+            if later(data[old.a..old.b], data[v.a..v.b]) != std.Ordering.Greater { best[i] = (a, b, v) }
+        } else {
+            at.insert(move k, best.len())
+            best.push((a, b, v))
+        }
+    }
+    let rows = [(r.0, r.1) for r in best]
+    rows.sort_by { x, y => order_of(x.0, y.0) }
+    let b = std.bytes.Bytes.with_capacity(data.len())
+    for r in rows {
+        b.push_bytes(data[r.0..r.1])
+        b.push_byte('\n')
+    }
+    out.body.push(std.bytes.Bytes.into_vec(move b))
+    out.notes.push("${rows.len()} rows of $all stay: one for each ${h.names[key]}, with the last ${h.names[by]}")
+    if blank > 0 { out.notes.push("$blank rows have no ${h.names[key]}. All of them stay") }
+    judge(mut out, data, read, "")
+    out
+}
+
+@derive(Copy)
+struct Change { row: u64, old: u64, col: u64 }
+
+/// What is different between two pulls of the same table.
+pub fn compare(old: [u8], oh: Head, new: [u8], nh: Head, okey: u64, nkey: u64, show: u64) -> Out needs { std.tasks.Tasks } {
+    let out = no_out()
+    let x = index(old, oh, okey)
+    let y = index(new, nh, nkey)
+    for k in [(x.twice, x.example.clone(), "first"), (y.twice, y.example.clone(), "second")] {
+        if k.0 > 0 {
+            out.stop = "the key is not unique in the ${k.2} file: ${k.0} rows repeat a key, for example '${k.1}'"
+            return out
+        }
+    }
+    // The same column can be in another place in the second file.
+    let width = oh.names.len()
+    let nslot = Vec.filled<u64>(nh.names.len(), NONE)
+    let both = Vec.filled<bool>(width, false)
+    let only = Vec.new<str>()
+    for i in 0..nh.names.len() {
+        let hit = NONE
+        for j in 0..width { if oh.names[j] == nh.names[i] { hit = j } }
+        nslot[i] = hit
+        if hit == NONE { only.push("${nh.names[i]} (new)") } else { both[hit] = true }
+    }
+    for j in 0..width { if !both[j] { only.push("${oh.names[j]} (gone)") } }
+    let oslot = [i for i in 0..width]
+    let keys = y.at.keys_view()
+    let work = [i for i in 0..std.tasks.Tasks.width()]
+    let lanes = work.len()
+    let done = std.tasks.par_map(work.view_of()) { lane =>
+        let count = Vec.filled<u64>(width, 0)
+        let rows: u64 = 0
+        let seen = Vec.new<u64>()
+        let first = Vec.new<Change>()
+        let a = Vec.filled<Cell>(width, EMPTY)
+        for i in y.rows.len() * lane / lanes..y.rows.len() * (lane + 1) / lanes {
+            let o = x.at.index_of_slice_opt(keys[i].view_of()) ?? NONE
+            if o == NONE { continue }
+            seen.push(o)
+            let r = x.rows[o]
+            let s = y.rows[i]
+            if only.is_empty() && old[r.0..r.1] == new[s.0..s.1] { continue }
+            let _ = each_row(old, r.0, r.0 + 1, oslot.view_of(), width) { _, _, c => for j in 0..width { a[j] = c[j] } }
+            let changed = false
+            let _ = each_row(new, s.0, s.0 + 1, nslot.view_of(), width) { _, _, c =>
+                for j in 0..width {
+                    if !both[j] { continue }
+                    let p = old[a[j].a..a[j].b]
+                    let q = new[c[j].a..c[j].b]
+                    if p == q { continue }
+                    if number(p) is .Some(m) && number(q) is .Some(n) && m.0 == n.0 && m.0 < SAFE { continue }   // 12 and 12.0
+                    count[j] += 1
+                    changed = true
+                    if first.len() < show { first.push(Change { row: i, old: o, col: j }) }
+                }
+            }
+            if changed { rows += 1 }
+        }
+        (count, rows, seen, first)
+    }
+    let count = Vec.filled<u64>(width, 0)
+    let changed: u64 = 0
+    let there = Vec.filled<bool>(x.rows.len(), false)
+    let same: u64 = 0
+    let list = Vec.new<Change>()
+    for d in done {
+        for j in 0..width { count[j] += d.0[j] }
+        changed += d.1
+        for o in d.2 {
+            there[o] = true
+            same += 1
+        }
+        for c in d.3 { if list.len() < show { list.push(c) } }
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_str("what,rows\nin the first file,${x.total}\nin the second file,${y.total}\nadded,${y.rows.len() - same}\nremoved,${x.rows.len() - same}\nchanged,$changed\nthe same,${same - changed}\n")
+    for j in 0..width {
+        if count[j] > 0 {
+            put_field(mut b, std.bytes.of_str("changed in ${oh.names[j]}").view_of())
+            b.push_str(",${count[j]}\n")
+        }
+    }
+    if !list.is_empty() {
+        b.push_str("\n")
+        put_field(mut b, std.bytes.of_str(oh.names[okey]).view_of())
+        b.push_str(",column,before,after\n")
+        for c in list {
+            let r = x.rows[c.old]
+            let s = y.rows[c.row]
+            put_field(mut b, keys[c.row].view_of())
+            b.push_byte(',')
+            put_field(mut b, std.bytes.of_str(oh.names[c.col]).view_of())
+            b.push_byte(',')
+            let _ = each_row(old, r.0, r.0 + 1, oslot.view_of(), width) { _, _, f => put_field(mut b, field_text(old, f[c.col]).view_of()) }
+            b.push_byte(',')
+            let _ = each_row(new, s.0, s.0 + 1, nslot.view_of(), width) { _, _, f => put_field(mut b, field_text(new, f[c.col]).view_of()) }
+            b.push_byte('\n')
+        }
+    }
+    out.body.push(std.bytes.Bytes.into_vec(move b))
+    if !only.is_empty() {
+        let names = std.text.join(only, ", ")
+        out.notes.push("columns that are only in one file: $names") }
+    if x.blank + y.blank > 0 { out.notes.push("rows with no key are not compared: ${x.blank} in the first file, ${y.blank} in the second") }
+    let miss = NONE
+    for i in 0..there.len() { if !there[i] && miss == NONE { miss = i } }
+    if miss != NONE { out.notes.push("removed, for example: '${lossy(x.at.keys_view()[miss].view_of())}'") }
+    judge(mut out, old, x.read, " of the first file")
+    if out.stop.is_empty() { judge(mut out, new, y.read, " of the second file") }
+    out
+}

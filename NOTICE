@@ -18,7 +18,16 @@ maintained by their respective authors under their own OSI-approved licenses:
 - BloodDB (0xkernveil/BloodDB): MIT License
 - bandage (anveld-dev/bandage): MIT License
 - bmmdc (jb381/bmmdc): MIT License
+- pdfblood (ohernandezdev/pdfblood): MIT License
+- bplot (guillechuma/bplot): MIT License
+- bloodmotion (bikinmotion/bloodmotion): Apache License 2.0
 - blood.so directory MCP server (https://blood.so/mcp/): Apache License 2.0 / MIT
 
 BloodBag does not bundle third-party binaries in this repository; users fetch
-verified releases directly from upstream official release channels.
+verified releases directly from upstream official release channels. The one
+program in it, scripts/bi/bi-linux-x64.gz, is BloodBag's own. It is built from
+the source next to it, and contains the runtime and the standard library of
+Blood (MIT License, Copyright (c) 2026 Anomaly). scripts/bi/build.sh builds it
+again and compares the two files.
+
+CHANGELOG.md lists the changes of each version.

@@ -1,0 +1,377 @@
+/// Fast answers from CSV files. One binary, every CPU, no network.
+namespace bi
+
+/// The words of a command: the files, the values after --names, and each --where.
+pub struct Args { files: Vec<str>, flags: Map<str, str>, wheres: Vec<str> }
+
+const SWITCHES: str = " total first partial low wide "
+const NAMES: str = " by show sort where on take key phrases column n per "
+
+fn read_args(all: [str]) -> Args fails { Stop } {
+    let files = Vec.new<str>()
+    let flags = Map.new<str, str>()
+    let wheres = Vec.new<str>()
+    let i: u64 = 0
+    while i < all.len() {
+        let a = all[i]
+        i += 1
+        if !a.starts_with("--") {
+            files.push(a.clone())
+            continue
+        }
+        let name = a[2..a.len()].clone()
+        if SWITCHES.contains(" $name ") {
+            flags.insert(move name, "yes")
+            continue
+        }
+        if !NAMES.contains(" $name ") { fail Stop { why: "--$name is not known. Start bi alone to see what is possible" } }
+        if i >= all.len() { fail Stop { why: "--$name needs a value" } }
+        if name == "where" { wheres.push(all[i].clone()) } else { flags.insert(move name, all[i].clone()) }
+        i += 1
+    }
+    Args { files, flags, wheres }
+}
+
+fn Args.need(a: Args, name: str) -> str fails { Stop } {
+    a.flags.get(name) catch { _ => { fail Stop { why: "--$name is missing" } } }
+}
+
+fn Args.has(a: Args, name: str) -> bool { a.flags.contains(name) }
+
+fn load(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if path == "-" { return std.bytes.Bytes.into_vec(std.sys.Stdio.read_all_bytes(std.u64.MAX)?) }
+    std.sys.Fs.read(path)?
+}
+
+/// Reads a text table. Tabs, semicolons and UTF-16 become a normal CSV first.
+fn load_csv(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Stop } {
+    let data = load(path)?
+    if data.len() >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 3 {
+        fail Stop { why: "$path is an Excel or a zip file. Take one tab first: bloodbag sheet FILE TAB > tab.csv" }
+    }
+    let r = as_csv(data.view_of())
+    if !r.1.is_empty() { std.sys.Stdio.eprintln("NOTE $path: ${r.1}") }
+    if r.0.is_empty() { data } else { r.0 }
+}
+
+fn read_conds(h: Head, mut s: Slots, wheres: Vec<str>) -> Vec<Cond> fails { Stop } {
+    let out = Vec.new<Cond>()
+    for w in wheres { out.push(read_cond(h, mut s, w)?) }
+    out
+}
+
+/// The columns of --take, and their names.
+fn read_take(a: Args, h: Head, mut s: Slots) -> (Vec<u64>, Vec<str>) fails { Stop } {
+    let at = Vec.new<u64>()
+    let names = Vec.new<str>()
+    if a.has("take") {
+        for t in a.need("take")?.split(",") {
+            at.push(s.at(h, t.trim())?)
+            names.push(h.names[column(h, t.trim())?].clone())
+        }
+    }
+    (at, names)
+}
+
+fn Slots.none(h: Head) -> Slots { Slots { slot: Vec.filled<u64>(h.names.len(), NONE), width: 0 } }
+
+/// Columns that a command needs: each one gets a place in the list of fields of a row.
+pub struct Slots { slot: Vec<u64>, width: u64 }
+
+pub fn Slots.at(mut s: Slots, h: Head, name: str) -> u64 fails { Stop } {
+    let c = column(h, name)?
+    if s.slot[c] == NONE {
+        s.slot[c] = s.width
+        s.width += 1
+    }
+    s.slot[c]
+}
+
+fn read_keys(h: Head, mut s: Slots, spec: str) -> Vec<Key> fails { Stop } {
+    let out = Vec.new<Key>()
+    for one in spec.split(",") {
+        let p = one.split(":")
+        let whole = false
+        for n in h.names { if n == one.trim() { whole = true } }   // a name can have a : in it
+        if whole {
+            out.push(Key { how: .AsIs, at: s.at(h, one.trim())?, title: one.trim().clone(), cuts: [] })
+            continue
+        }
+        if p.len() == 1 {
+            out.push(Key { how: .AsIs, at: s.at(h, p[0].trim())?, title: p[0].trim().clone(), cuts: [] })
+            continue
+        }
+        let name = p[1].trim().clone()
+        let how = match p[0].trim().clone() {
+            "fold" => How.Fold
+            "year" => How.Year
+            "month" => How.Month
+            "week" => How.Week
+            "day" => How.Day
+            "band" => How.Band
+            other => { fail Stop { why: "--by knows fold, year, month, week, day and band, not '$other'" } }
+        }
+        let cuts = Vec.new<f64>()
+        if how is .Band {
+            if p.len() != 3 { fail Stop { why: "write band:followers:10000/50000/250000" } }
+            for c in p[2].split("/") {
+                if number(std.bytes.of_str(c).view_of()) is .Some(x) { cuts.push(x.0) } else { fail Stop { why: "'$c' is not a number" } }
+            }
+        }
+        out.push(Key { how, at: s.at(h, name)?, title: if how is .Fold { name.clone() } else { "${p[0].trim()} of $name" }, cuts })
+    }
+    out
+}
+
+fn read_shows(h: Head, mut s: Slots, spec: str) -> Vec<Show> fails { Stop } {
+    let out = Vec.new<Show>()
+    for one in spec.split(",") {
+        let w = one.trim()
+        let at = w.find(":") ?? w.len()
+        let kind = w[0..at].clone()
+        let rest = if at < w.len() { w[at + 1..w.len()].clone() } else { "" }
+        let show = Show { what: .Rows, title: w.clone(), at: [], under: NONE, p: 0.0, value: [] }
+        match kind.clone() {
+            "n" => {}
+            "share" => { show.what = .Share }
+            "sum" => { show.what = .Total }
+            "mean" => { show.what = .Mean }
+            "min" => { show.what = .Low }
+            "max" => { show.what = .High }
+            "filled" => { show.what = .Filled }
+            "distinct" => { show.what = .Distinct }
+            "median" => {
+                show.what = .Percentile
+                show.p = 0.5
+            }
+            "rate" => {
+                show.what = .Rate
+                let q = rest.split("=")
+                if q.len() != 2 { fail Stop { why: "write rate:sentiment=positive" } }
+                show.at.push(s.at(h, q[0].trim())?)
+                show.value = fold(std.bytes.of_str(q[1].trim()).view_of())
+            }
+            "ratio" => {
+                show.what = .Ratio
+                let q = rest.split("/")
+                if q.len() != 2 { fail Stop { why: "write ratio:likes+comments/views" } }
+                for c in q[0].split("+") { show.at.push(s.at(h, c.trim())?) }
+                show.under = s.at(h, q[1].trim())?
+            }
+            _ => {
+                let p = if kind.starts_with("p") { std.num.parse_u64(kind[1..kind.len()]) ?? 1000 } else { 1000 }
+                if p > 100 { fail Stop { why: "--show knows n, share, sum, mean, median, p90, min, max, filled, distinct, rate and ratio, not '$kind'" } }
+                show.what = .Percentile
+                show.p = p.to_f64() / 100.0
+            }
+        }
+        if show.what != .Rows && show.what != .Share && show.at.is_empty() {
+            if rest.is_empty() { fail Stop { why: "'$kind' needs a column: $kind:views" } }
+            show.at.push(s.at(h, rest)?)
+        }
+        out.push(move show)
+    }
+    out
+}
+
+fn run_group(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    one_file(a, "bi group")?
+    let data = load_csv(a.files[0])?
+    let h = head(data.view_of())
+    let s = Slots.none(h)
+    let keys = read_keys(h, mut s, a.need("by")?)?
+    let shows = read_shows(h, mut s, a.flags.get("show") ?? "n")?
+    let conds = read_conds(h, mut s, a.wheres)?
+    let sort = NONE
+    if a.has("sort") {
+        let want = a.need("sort")?
+        for i in 0..shows.len() { if shows[i].title == want { sort = i } }
+        if sort == NONE { fail Stop { why: "--sort takes one of the words of --show" } }
+    }
+    let style = Style { total: a.has("total"), wide: a.has("wide"), sort_by: sort }
+    if style.wide && (keys.len() < 2 || shows.len() != 1 || style.total || a.has("sort")) {
+        fail Stop { why: "--wide needs two or more columns in --by and one value in --show, and no --total or --sort" }
+    }
+    say_or_stop(group(data.view_of(), h, s, Plan { keys, shows, conds }, style), false)?
+}
+
+fn run_filter(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    one_file(a, "bi filter")?
+    let data = load_csv(a.files[0])?
+    let h = head(data.view_of())
+    let s = Slots.none(h)
+    let conds = read_conds(h, mut s, a.wheres)?
+    let take = read_take(a, h, mut s)?
+    say_or_stop(filter(data.view_of(), h, s, conds.view_of(), take.0.view_of(), take.1.view_of()), false)?
+}
+
+fn run_top(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    one_file(a, "bi top")?
+    let data = load_csv(a.files[0])?
+    let h = head(data.view_of())
+    let s = Slots.none(h)
+    let by = s.at(h, a.need("by")?)?
+    let per = if a.has("per") { s.at(h, a.need("per")?)? } else { NONE }
+    let conds = read_conds(h, mut s, a.wheres)?
+    let take = read_take(a, h, mut s)?
+    let n = std.num.parse_u64(a.flags.get("n") ?? "10") catch { _ => { fail Stop { why: "--n needs a whole number" } } }
+    say_or_stop(top(data.view_of(), h, s, conds.view_of(), by, per, n, a.has("low"), take.0.view_of(), take.1.view_of()), false)?
+}
+
+fn say(o: Out) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(o.head.view_of())?
+    for b in o.body { std.sys.Stdio.write_out(b.view_of())? }
+    for n in o.notes { std.sys.Stdio.eprintln("NOTE $n") }
+    0
+}
+
+fn say_or_stop(o: Out, anyway: bool) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if o.stop.is_empty() { return say(o)? }
+    for n in o.notes { std.sys.Stdio.eprintln("NOTE $n") }
+    std.sys.Stdio.eprintln("STOP ${o.stop}")
+    if !anyway { return 3 }
+    std.sys.Stdio.write_out(o.head.view_of())?
+    for b in o.body { std.sys.Stdio.write_out(b.view_of())? }
+    0
+}
+
+fn two_files(a: Args, what: str) fails { Stop } {
+    if a.files.len() != 2 { fail Stop { why: "$what needs two files" } }
+}
+
+fn one_file(a: Args, what: str) fails { Stop } {
+    if a.files.len() != 1 { fail Stop { why: "$what needs one file" } }
+}
+
+fn run_join(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    two_files(a, "bi join")?
+    let left = load_csv(a.files[0])?
+    let right = load_csv(a.files[1])?
+    let lh = head(left.view_of())
+    let rh = head(right.view_of())
+    let on = a.need("on")?.split("=")
+    let lk = column(lh, on[0])?
+    let rk = column(rh, on[on.len() - 1])?
+    let take = Vec.new<u64>()
+    if a.has("take") {
+        for t in a.need("take")?.split(",") { take.push(column(rh, t.trim())?) }
+    } else {
+        for i in 0..rh.names.len() { if i != rk { take.push(i) } }
+    }
+    say_or_stop(join(left.view_of(), lh, lk, right.view_of(), rh, rk, take.view_of(), a.has("first")), false)?
+}
+
+/// The name of a file without its folder. Windows writes the folders with a backslash.
+fn last_part(path: str) -> str {
+    let parts = path.replace("\\", "/").split("/")
+    parts[parts.len() - 1].clone()
+}
+
+fn run_stack(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    if a.files.len() < 2 { fail Stop { why: "bi stack needs two or more files" } }
+    let files = Vec.new<Vec<u8>>()
+    let names = Vec.new<str>()
+    for f in a.files {
+        files.push(load_csv(f)?)
+        names.push(last_part(f))
+    }
+    say_or_stop(stack(files.view_of(), names.view_of()), false)?
+}
+
+fn run_compare(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    two_files(a, "bi compare")?
+    let old = load_csv(a.files[0])?
+    let new = load_csv(a.files[1])?
+    let oh = head(old.view_of())
+    let nh = head(new.view_of())
+    let key = a.need("key")?
+    let show = std.num.parse_u64(a.flags.get("show") ?? "10") ?? 10
+    say_or_stop(compare(old.view_of(), oh, new.view_of(), nh, column(oh, key)?, column(nh, key)?, show), false)?
+}
+
+fn run_latest(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    one_file(a, "bi latest")?
+    let data = load_csv(a.files[0])?
+    let h = head(data.view_of())
+    say_or_stop(latest(data.view_of(), h, column(h, a.need("key")?)?, column(h, a.need("by")?)?), false)?
+}
+
+fn run_check(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    one_file(a, "bi check")?
+    let data = load_csv(a.files[0])?
+    let h = head(data.view_of())
+    let n = h.names.len()
+    let s = Slots { slot: [i for i in 0..n + 1], width: n + 1 }   // one more than there should be, to see rows that are too long
+    let conds = read_conds(h, mut s, a.wheres)?
+    say_or_stop(check(data.view_of(), h, s, conds.view_of(), if a.has("key") { column(h, a.need("key")?)? } else { NONE }), false)?
+}
+
+fn run_match(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    one_file(a, "bi match")?
+    let data = load_csv(a.files[0])?
+    let h = head(data.view_of())
+    let list = std.text.from_utf8_lossy(load(a.need("phrases")?)?.view_of())
+    say_or_stop(match_rows(data.view_of(), h, column(h, a.need("column")?)?, phrases(list)), false)?
+}
+
+fn run_pull(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    if a.files.is_empty() { fail Stop { why: "bi pull needs the saved results of the connector" } }
+    let files = Vec.new<Vec<u8>>()
+    for f in a.files { files.push(load(f)?) }
+    let o = pull(files.view_of(), [last_part(f) for f in a.files].view_of()) catch {
+        _ => { fail Stop { why: "this is not a saved result of a connector (JSON)" } }
+    }
+    say_or_stop(o, a.has("partial"))?
+}
+
+const HELP: str = """
+bi: fast answers from CSV files. Results go to the screen, notes go to the error output. A file named - is the input.
+
+  bi pull result.json [more.json] > a.csv      saved results of the Snowflake or Google Sheets connector, or a JSON list.
+                                               Stops if rows are missing (--partial: continue)
+  bi check a.csv --key post_id                 rows, blanks, repeats, smallest, largest, sum, and what is strange
+  bi group a.csv --by platform,month:published --show n,share,mean:views,ratio:likes+comments/views
+      --by    platform | fold:platform (capitals make no difference) | year: month: week: day: | band:followers:10000/50000/250000
+      --show  n share sum: mean: median: p90: min: max: filled: distinct: rate:sentiment=positive (in %)
+              ratio:likes+comments/views (all likes and comments, divided by all views, in %)
+      --sort n   --total   --wide (the last column of --by goes across: one line for each month, one column for each platform)
+  bi top a.csv --by views --n 10 --per platform --take url,creator,views     the largest values (--low: the smallest)
+  bi filter a.csv --where platform=tiktok --take id,text > b.csv
+  bi join a.csv posts.csv --on post_id --take platform,tier > b.csv    stops if post_id is not unique in posts.csv (--first: continue)
+  bi stack jan.csv feb.csv mar.csv > all.csv                           all rows of some files, columns matched by name
+  bi latest a.csv --key post_id --by updated > b.csv                   one row for each key
+  bi compare old.csv new.csv --key id --show 10                        added, removed and changed rows
+  bi match a.csv --column text --phrases list.txt > b.csv              which rows have the phrases, whole words
+
+--where 'views>=1000' works with check, group, top and filter, and more than one time. Signs: = != ~ (has) !~ > >= < <=
+    Capitals make no difference. 'campaign=' is blank, 'campaign!=' is not blank, 'published>=2026-12-01' is a date
+"""
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let all = std.os.args()
+    provide { std.tasks.PoolTasks } {
+        try {
+            if all.is_empty() || all[0] == "--help" {
+                std.sys.Stdio.write_out("$HELP\n")?
+                return if all.is_empty() { 2 } else { 0 }
+            }
+            let a = read_args(all.view_of()[1..all.len()])?
+            match all[0].clone() {
+                "group" => run_group(a)?
+                "filter" => run_filter(a)?
+                "top" => run_top(a)?
+                "join" => run_join(a)?
+                "stack" => run_stack(a)?
+                "compare" => run_compare(a)?
+                "latest" => run_latest(a)?
+                "check" => run_check(a)?
+                "match" => run_match(a)?
+                "pull" => run_pull(a)?
+                other => { fail Stop { why: "'$other' is not a command. Start bi alone to see the commands" } }
+            }
+        } catch {
+            Stop { why } => { std.sys.Stdio.eprintln("bi: $why"); 1 }
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("bi: cannot read or write $path"); 1 }
+        }
+    }
+}

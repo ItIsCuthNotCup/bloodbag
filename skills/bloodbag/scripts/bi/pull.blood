@@ -1,0 +1,200 @@
+/// `bi pull`: the saved result of a connector as CSV. It stops if the connector did not give all rows.
+namespace bi
+
+/// "1798477507.000000000" is a moment in seconds: 2026-12-28 17:05:07 in UTC.
+fn put_moment(mut out: std.bytes.Bytes, f: [u8]) {
+    if number(f) is .Some(v) && v.0 >= 0.0 && v.0 < 1.0e11 {
+        let sec = v.0.floor().to_u64()
+        put_day(mut out, from_day_number(sec / 86400 + 719468), 3)
+        out.push_byte(' ')
+        for p in [sec / 3600 % 24, sec / 60 % 60, sec % 60] {
+            if out.view_of()[out.len() - 1] != ' ' { out.push_byte(':') }
+            out.push_byte('0' + (p / 10).to_u8())
+            out.push_byte('0' + (p % 10).to_u8())
+        }
+    } else {
+        put_field(mut out, f)
+    }
+}
+
+fn put_json(mut out: std.bytes.Bytes, v: std.json.Cursor) fails { std.json.Bad } {
+    match v.kind()? {
+        .Null => {}
+        .Str => put_field(mut out, std.bytes.of_str(v.as_str()?).view_of())
+        _ => put_field(mut out, v.raw()?)
+    }
+}
+
+/// What a file gives: its first line, its rows, and how many rows there should be.
+struct Table { head: std.bytes.Bytes, body: std.bytes.Bytes, rows: u64, total: u64, utc: str }
+
+fn from_snowflake(set: std.json.Cursor) -> Table fails { std.json.Bad } {
+    let t = Table { head: std.bytes.Bytes.new(), body: std.bytes.Bytes.new(), rows: 0, total: 0, utc: "" }
+    let meta = set.field("resultSetMetaData")?
+    t.total = meta.u64_or("numRows", 0)?
+    let moment = Vec.new<bool>()
+    let types = meta.field("rowType")?
+    while types.next_elem()? is .Some(c) {
+        if moment.len() > 0 { t.head.push_byte(',') }
+        let name = c.str_or("name", "")?
+        put_field(mut t.head, std.bytes.of_str(name).view_of())
+        let is = c.str_or("type", "")? == "timestamp_ltz"
+        if is { t.utc = if t.utc.is_empty() { name.clone() } else { "${t.utc}, $name" } }
+        moment.push(is)
+    }
+    let data = set.field("data")?
+    while data.next_elem()? is .Some(one) {
+        let row = one
+        let k: u64 = 0
+        while row.next_elem()? is .Some(v) {
+            if k > 0 { t.body.push_byte(',') }
+            if k < moment.len() && moment[k] && v.kind()? is .Str {
+                put_moment(mut t.body, std.bytes.of_str(v.as_str()?).view_of())
+            } else {
+                put_json(mut t.body, v)?
+            }
+            k += 1
+        }
+        while k < moment.len() {   // the connector took away the last columns
+            if k > 0 { t.body.push_byte(',') }
+            k += 1
+        }
+        t.body.push_byte('\n')
+        t.rows += 1
+    }
+    t
+}
+
+/// Google Sheets: a list of rows. The first row has the names. Blank cells at the end of a row are not in the file.
+fn from_lists(list: std.json.Cursor) -> Table fails { std.json.Bad } {
+    let t = Table { head: std.bytes.Bytes.new(), body: std.bytes.Bytes.new(), rows: 0, total: 0, utc: "" }
+    let width: u64 = 0
+    let all = list
+    while all.next_elem()? is .Some(one) {
+        let row = one
+        let n: u64 = 0
+        while row.next_elem()? is .Some(_) { n += 1 }
+        width = std.num.max(width, n)
+    }
+    let line: u64 = 0
+    let rows = list
+    while rows.next_elem()? is .Some(one) {
+        let row = one
+        let k: u64 = 0
+        let b = std.bytes.Bytes.new()
+        while row.next_elem()? is .Some(v) {
+            if k > 0 { b.push_byte(',') }
+            put_json(mut b, v)?
+            k += 1
+        }
+        if k == 0 { continue }   // an empty row
+        while k < width {
+            b.push_byte(',')
+            k += 1
+        }
+        if line == 0 {
+            t.head.push_bytes(b.view_of())
+        } else {
+            t.body.push_bytes(b.view_of())
+            t.body.push_byte('\n')
+            t.rows += 1
+        }
+        line += 1
+    }
+    t.total = t.rows
+    t
+}
+
+/// A list of objects: each name that is used one time or more is a column.
+fn from_objects(list: std.json.Cursor) -> Table fails { std.json.Bad } {
+    let t = Table { head: std.bytes.Bytes.new(), body: std.bytes.Bytes.new(), rows: 0, total: 0, utc: "" }
+    let names = Map.new<str, u64>()
+    let all = list
+    while all.next_elem()? is .Some(one) {
+        let row = one
+        while row.next_field()? is .Some(f) {
+            let k = f.key_str()?
+            if !names.contains(k) {
+                let at = names.len()
+                names.insert(move k, at)
+            }
+        }
+    }
+    let width = names.len()
+    for k in names.keys_view() {
+        if !t.head.is_empty() { t.head.push_byte(',') }
+        put_field(mut t.head, std.bytes.of_str(k).view_of())
+    }
+    let rows = list
+    while rows.next_elem()? is .Some(one) {
+        let row = one
+        let cells = Vec.filled<Vec<u8>>(width, Vec.new<u8>())
+        while row.next_field()? is .Some(f) {
+            let b = std.bytes.Bytes.new()
+            put_json(mut b, f.value)?
+            cells[names.lookup(f.key_str()?) ?? 0] = std.bytes.Bytes.into_vec(move b)
+        }
+        for k in 0..width {
+            if k > 0 { t.body.push_byte(',') }
+            t.body.push_bytes(cells[k].view_of())
+        }
+        t.body.push_byte('\n')
+        t.rows += 1
+    }
+    t.total = t.rows
+    t
+}
+
+const LISTS: [str; 5] = ["values", "rows", "data", "items", "results"]
+
+fn read_table(top: std.json.Cursor) -> Table fails { std.json.Bad } {
+    let list = top
+    if top.kind()? is .Object {
+        if top.get_field("result_set")? is .Some(set) { return from_snowflake(set)? }
+        for name in LISTS {
+            if top.get_field(name)? is .Some(l) && l.kind()? is .Array {
+                list = l
+                break
+            }
+        }
+    }
+    let look = list
+    let lists = if look.next_elem()? is .Some(one) { one.kind()? is .Array } else { false }
+    if lists { from_lists(list)? } else { from_objects(list)? }
+}
+
+pub fn pull(files: [Vec<u8>], names: [str]) -> Out fails { std.json.Bad } {
+    let out = no_out()
+    let columns = Vec.new<u8>()
+    let all: u64 = 0
+    let missing: u64 = 0
+    for f in 0..files.len() {
+        let top = std.json.Cursor.new(files[f].view_of())
+        let t = read_table(top)?
+        if f == 0 {
+            columns = t.head.view_of().to_vec()
+            out.head.push_bytes(columns.view_of())
+            out.head.push_byte('\n')
+            if !t.utc.is_empty() { out.notes.push("${t.utc}: the times are in UTC") }
+        } else if t.head.view_of() != columns.view_of() {
+            out.stop = "${names[f]} has other columns than ${names[0]}"
+            return out
+        }
+        out.body.push(t.body.view_of().to_vec())
+        all += t.rows
+        if t.rows < t.total {
+            missing += t.total - t.rows
+            out.notes.push("${names[f]}: ${part_of(t.rows, t.total)} rows are in the file. The connector cut the rest")
+        }
+        if top.kind()? is .Object && (top.bool_or("truncated", false) ?? false) {
+            missing += 1
+            out.notes.push("${names[f]}: the connector says that there are more rows")
+        }
+    }
+    if missing > 0 {
+        out.stop = "$missing or more rows are missing. Do the sum in the SQL, ask for fewer columns, or pull smaller pages. --partial gives the rows that are here"
+    } else {
+        out.notes.push("$all rows, complete")
+    }
+    out
+}

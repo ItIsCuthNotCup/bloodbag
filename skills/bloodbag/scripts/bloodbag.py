@@ -8,23 +8,30 @@ and any standard Agent Skills / AGENTS.md / MCP harness.
 
 Safety guarantees:
   - Verified OSI open-source licenses only (MIT, Apache-2.0, BSD, GPL, etc.)
-  - Fail-closed SHA-256 verification BEFORE extracting any downloaded archive or binary
+  - Fail-closed SHA-256 verification BEFORE extracting any downloaded archive or binary, against a value that is
+    fixed in this file (PINNED) where there is one, and against the release's own checksum file otherwise
+  - First start of a fresh download in a locked box on Linux (box.sh): no network, no environment, no home folder
   - Revocation-list check on official Anomaly release manifests (anoma.ly/release/)
   - Zip-Slip / Tar-Slip path traversal protection during archive extraction
   - HTTPS-only allowlisted download hosts
   - Live 7-gate security & provenance auditor for any tool discovered on https://blood.so/
+
+In a Claude workspace (claude.ai, the Claude app, Cowork) `install`, `read`, `sheet`, `status` and `audit` use
+claude_workspace.py.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import io
 import json
 import os
 import platform
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -38,7 +45,26 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.0.0"
+VERSION = "2.1.0"
+
+# One fixed SHA-256 for each file that this version may download (Linux x64). Recorded 2026-12-28 from the releases.
+# A release that somebody changes later no longer matches, even if its own checksum file is changed too.
+PINNED = {
+    "blood-bank-linux-x86_64.tar.gz": "f69f4a725fe636692eb3898d27e8ebe459f3642b567a531e5d6b8666f8767867",
+    "blood-browser-linux-x64.gz": "8671c280575f8b568869f02c2dc51c84338bcbe4a8cd6ff359641ea9d3a6fd2c",
+    "uq_linux_amd64.tar.gz": "4a67ac2e39034425f23504a3fc54f2693ff1e78bb0a0777419e0b0c1633e5380",
+    "markitdown-linux-x86_64.tar.gz": "331f9f4c1bafcc4bc734fde81e23af7db96aa8ddd687e8e1a6f9852ceca2be6f",
+    "bmmdc-v0.4.1-linux-x86_64.tar.gz": "b68aa5cda08fde2e07c2e9a5257956709bfe4a2276e182bc48a04f80e9189138",
+    "blood-scanner-linux-x86_64": "b2b37bab6074c2ae92c705b23463dc4fb5f946cf86861464302e7d05b32044f5",
+    "bloodwall-v0.3.1-linux-x86_64": "766b581787eb515268de13ef5c20c781ac589c6de2df6d7f07470be50b64a7af",
+    "spoor-0.3.4-linux-x86_64.tar.gz": "823ea786c36d5b2ab4000e4f7bd2999c56d07911e388639dee93b0ad6f720130",
+    "bloodmcp-linux-x86_64.tar.gz": "3ab63b62329a701d9a2e1ab61aeeb81f236cb904cf0be2ee211a8718e18e70c6",
+    "blooddb-v0.8.0-linux-x86_64.tar.gz": "3125c4d7eb029e89d40311395d017e0a7e4261ee00c59bf33b6e839b492d63dc",
+    "bandage-linux-x86_64.tar.gz": "92348da06fc14528dc875fb6c1228c603b8c05235d4ddd63274ee32e7fdd3328",
+    "pdfblood-linux-x64.tar.gz": "0a8c0ff184cc9ec0c031ec0e707d9e659663135e55cb414edafc21efaa9c9979",
+    "bplot-linux-x86_64.tar.gz": "436944ace1cf6ece3c666fe36fe221136f64ee96dc2b8465c737d3e3717c7248",
+    "bloodmotion-0.5.0-linux-x86_64.tar.gz": "1089797b9d43df5fc242bb8ad3edf863209f16d5238208325377248e1626b206",
+}
 
 ALLOWED_HOSTS = {
     "anoma.ly",
@@ -86,6 +112,42 @@ ANOMALY_CLI_TOOLS = [
 
 # Audited Tier-B community open-source tools on blood.so (CI-built by github-actions[bot] + SHA-256)
 COMMUNITY_TOOLS: Dict[str, Dict[str, Any]] = {
+    "pdfblood": {
+        "repo": "ohernandezdev/pdfblood",
+        "license": "MIT",
+        "tag": "v0.2.0",
+        "replaces": "pdfplumber / PyMuPDF4LLM / pypdf / qpdf (PDF tables -> CSV, PDF -> Markdown, merge, split, rotate, fill forms)",
+        "caveat": "No network code. The release is built on the author's computer, not by CI: BloodBag built 0.2.0 from its source and got the same output for 264 files.",
+        "box_only": "its release is not built by CI, so BloodBag starts it only in the locked box of a Claude workspace. Here, build it from its source",
+        "sha_asset": "SHA256SUMS",
+        "assets": {"linux-x64": ("pdfblood-linux-x64.tar.gz", "targz", "pdfblood")},
+        "smoke": ["--version"],
+    },
+    "bplot": {
+        "repo": "guillechuma/bplot",
+        "license": "MIT",
+        "tag": "v0.3.0",
+        "replaces": "matplotlib / seaborn for a quick chart from a CSV (PNG, SVG, PDF, HTML), with SQL and statistics",
+        "caveat": "No network code. `view` opens a window and starts the browser; BloodBag uses only `draw`, `check`, `suggest` and `describe`.",
+        "sha_asset": "SHA256SUMS.txt",
+        "assets": {
+            "macos-arm64": ("bplot-macos-arm64.tar.gz", "targz", "bplot"),
+            "linux-x64": ("bplot-linux-x86_64.tar.gz", "targz", "bplot"),
+            "linux-arm64": ("bplot-linux-arm64.tar.gz", "targz", "bplot"),
+        },
+        "smoke": ["--version"],
+    },
+    "bloodmotion": {
+        "repo": "bikinmotion/bloodmotion",
+        "license": "Apache-2.0",
+        "tag": "v0.5.0",
+        "replaces": "Chromium + ffmpeg frame capture (HTML, CSS, SVG and GSAP animation -> MP4, GIF, WebM)",
+        "caveat": "Comes with JavaScriptCore and other C libraries, and starts ffmpeg. 63 MB, only on request.",
+        "box_only": "it comes with C libraries and starts ffmpeg, so BloodBag starts it only in the locked box of a Claude workspace. Here, use the project's own installer",
+        "sha_asset": "SHA256SUMS",
+        "assets": {"linux-x64": ("bloodmotion-0.5.0-linux-x86_64.tar.gz", "targz_folder", "bloodmotion")},
+        "smoke": ["--version"],
+    },
     "blood-browser": {
         "repo": "context-dot-dev/blood-browser",
         "license": "MIT",
@@ -363,6 +425,25 @@ def parse_checksum_file(text: str, filename: str) -> Optional[str]:
     return None
 
 
+def expected_sha256(asset: str, sums_url: str) -> str:
+    """The fixed value where there is one, else the value from the release's checksum file."""
+    if asset in PINNED:
+        return PINNED[asset]
+    expected = parse_checksum_file(http_get_bytes(sums_url).decode("utf-8", errors="replace"), asset)
+    if not expected:
+        raise RuntimeError(f"Could not find SHA-256 entry for {asset} in {sums_url}")
+    return expected
+
+
+def short_error(e: Exception) -> str:
+    """One line that says what to do, in place of a stack trace."""
+    if isinstance(e, urllib.error.HTTPError):
+        return f"{urllib.parse.urlparse(e.filename).hostname} answered HTTP {e.code}"
+    if isinstance(e, urllib.error.URLError) and "403" in str(e.reason):
+        return "the network settings of this session do not allow that site"
+    return " ".join(str(e).split())[:300] or type(e).__name__
+
+
 def verify_sha256(path: Path, expected: str, label: str) -> None:
     actual = sha256_file(path)
     if actual != expected.lower():
@@ -406,9 +487,31 @@ def make_executable(path: Path) -> None:
         path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+_BOX: Optional[List[str]] = None
+
+
+def box_prefix() -> List[str]:
+    """The command that runs a program in the locked box, or [] on a machine that has no box (macOS, Windows)."""
+    global _BOX
+    if _BOX is None:
+        box = Path(__file__).resolve().parent / "box.sh"
+        works = sys.platform.startswith("linux") and box.exists() and shutil.which("bash") is not None
+        if works:
+            works = subprocess.run(["bash", str(box), "true"], capture_output=True).returncode == 0
+        _BOX = ["bash", str(box), "--"] if works else []
+    return _BOX
+
+
+def is_script(path: Path) -> bool:
+    with open(path, "rb") as f:
+        return f.read(2) == b"#!"
+
+
 def smoke_test_binary(path: Path, args: List[str]) -> Tuple[bool, str]:
+    """The first start of a fresh download: in the box where there is one. BloodBag's own commands start it themselves."""
     try:
-        res = subprocess.run([str(path)] + args, capture_output=True, text=True, timeout=15)
+        cmd = ([] if is_script(path) else box_prefix()) + [str(path)] + args
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
         out = (res.stdout or res.stderr or "").strip().splitlines()
         first = out[0] if out else f"(exit {res.returncode})"
         return res.returncode == 0, first
@@ -528,6 +631,9 @@ def install_anomaly_tool(tool: str, target_plat: str, bin_dir: Path, dry_run: bo
 
 def install_community_tool(name: str, target_plat: str, bin_dir: Path, dry_run: bool = False) -> bool:
     spec = COMMUNITY_TOOLS[name]
+    if spec.get("box_only"):
+        print(f"  [SKIP] {name:<14} ({spec['repo']}): {spec['box_only']}")
+        return False
     asset_info = spec["assets"].get(target_plat)
     if not asset_info:
         print(f"  [SKIP] {name:<14} ({spec['repo']}): no prebuilt binary for {target_plat} (build from source with `blood build`)")
@@ -544,10 +650,7 @@ def install_community_tool(name: str, target_plat: str, bin_dir: Path, dry_run: 
         print(f"  [DRY-RUN] {name:<14} {tag} ({spec['license']}, {repo}) -> {bin_dir / exe_name}")
         return True
 
-    sha_text = http_get_bytes(sha_url).decode("utf-8", errors="replace")
-    expected_sha = parse_checksum_file(sha_text, asset_name)
-    if not expected_sha:
-        raise RuntimeError(f"Could not find SHA-256 entry for {asset_name} in {sha_url}")
+    expected_sha = expected_sha256(asset_name, sha_url)
 
     with tempfile.TemporaryDirectory(prefix=f"bloodbag-{name}-") as td:
         td_path = Path(td)
@@ -588,6 +691,71 @@ def install_community_tool(name: str, target_plat: str, bin_dir: Path, dry_run: 
         return True
 
 
+def install_own_tool(plat: str, bin_dir: Path, dry_run: bool = False) -> bool:
+    """`bi`, BloodBag's own table tool. Linux x64: the program in scripts/bi, if its SHA-256 is right. Other systems: a
+    build from the source in scripts/bi, with the Blood compiler of this computer."""
+    import claude_workspace
+
+    program = bin_dir / ("bi.exe" if plat.startswith("windows") else "bi")
+
+    def starts(how: str) -> bool:
+        ok, said = smoke_test_binary(program, ["--help"])
+        print(f"  [OK] bi             v{VERSION:<8} [Apache-2.0] {how} -> {program}" if ok else f"  [NOTE] bi ({how}) does not start here: {said}")
+        if not ok:
+            program.unlink()
+        return ok
+
+    if dry_run:
+        how = "ready program" if plat == "linux-x64" else "build from source"
+        print(f"  [DRY-RUN] bi             v{VERSION} (Apache-2.0, scripts/bi, {how}) -> {program}")
+        return True
+    if plat == "linux-x64":
+        claude_workspace.write_program(program, claude_workspace.own_program("bi"))
+        if starts("SHA-256 verified"):
+            return True
+    blood = find_tool("blood")
+    if not blood:
+        print(f"  [SKIP] bi             (scripts/bi): on {plat} it is built from source. {how_to_get_blood(plat)}, then: install --tools bi")
+        return False
+    env = {**os.environ, "BLOOD_OFFLINE": "1"}
+    if plat.startswith("macos"):  # the usual target is macOS 15: build for the system of this computer
+        env.setdefault("MACOSX_DEPLOYMENT_TARGET", platform.mac_ver()[0] or "15.0")
+    with tempfile.TemporaryDirectory(prefix="bloodbag-bi-") as td:
+        for f in (Path(__file__).resolve().parent / "bi").glob("*.blood"):
+            shutil.copy2(f, td)
+        for step in (["test"], ["build", "bi.main", "-o", str(Path(td) / program.name)]):
+            r = subprocess.run([blood, *step], cwd=td, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=900)
+            if r.returncode:
+                raise RuntimeError(f"blood {step[0]}: {claude_workspace.last_line(r.stderr or r.stdout)}")
+        claude_workspace.write_program(program, (Path(td) / program.name).read_bytes())
+    return starts("built from source")
+
+
+def how_to_get_blood(plat: str) -> str:
+    if plat in ("linux-x64", "linux-arm64", "macos-arm64"):
+        return "Install the Blood compiler first (140 MB): install --tools blood"
+    return "Install the Blood compiler 0.0.25 first, with the official installer (references/harnesses.md)"
+
+
+def install_compiler(plat: str, bin_dir: Path, dry_run: bool = False) -> bool:
+    """The Blood compiler, from the official release and with one fixed SHA-256 (get_blood.sh)."""
+    if plat not in ("linux-x64", "linux-arm64", "macos-arm64"):
+        print(f"  [SKIP] blood: {how_to_get_blood(plat)}")
+        return False
+    if dry_run:
+        print("  [DRY-RUN] blood          v0.0.25 (MIT, anomalyco/blood) -> ~/.blood/toolchains/v0.0.25")
+        return True
+    r = subprocess.run(["sh", str(Path(__file__).resolve().parent / "get_blood.sh")], capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError((r.stderr.strip().splitlines() or ["install failed"])[-1])
+    command = bin_dir / "blood"
+    if not command.exists():  # the same link that the official installer makes. An existing one stays as it is
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        command.symlink_to(r.stdout.strip())
+    print(f"  [OK] blood          v0.0.25    [MIT] SHA-256 verified -> {r.stdout.strip()}")
+    return True
+
+
 def install_blood_bank(target_plat: str, dest_root: Path, dry_run: bool = False) -> bool:
     asset = BLOOD_BANK_INFO["assets"].get(target_plat)
     if not asset:
@@ -599,10 +767,7 @@ def install_blood_bank(target_plat: str, dest_root: Path, dry_run: bool = False)
     if dry_run:
         print(f"  [DRY-RUN] blood-bank {tag} (MIT, SLSA-attested) -> {dest_root}")
         return True
-    sha_text = http_get_bytes(f"{base}/{BLOOD_BANK_INFO['sha_asset']}").decode("utf-8", errors="replace")
-    expected_sha = parse_checksum_file(sha_text, asset)
-    if not expected_sha:
-        raise RuntimeError(f"Missing SHA-256 for {asset}")
+    expected_sha = expected_sha256(asset, f"{base}/{BLOOD_BANK_INFO['sha_asset']}")
     with tempfile.TemporaryDirectory(prefix="bloodbag-bbank-") as td:
         td_path = Path(td)
         arc = td_path / asset
@@ -739,7 +904,13 @@ def manage_shims(action: str) -> None:
 
 def cmd_discover(query: str, category: str, limit: int) -> None:
     print("Fetching live catalog from https://blood.so/api/v1/ ...")
-    projects = json.loads(http_get_bytes("https://blood.so/api/v1/projects.json").decode("utf-8"))["data"]
+    try:
+        projects = json.loads(http_get_bytes("https://blood.so/api/v1/projects.json").decode("utf-8"))["data"]
+    except urllib.error.URLError as e:
+        print(f"I cannot read the catalog from here: {short_error(e)}.")
+        print("Open it with your web tool: https://blood.so/topics/data-formats/ (also developer-tools, terminal, media, search,")
+        print("documentation, databases) or https://blood.so/collections/cli/. Then: bloodbag.py audit <owner>/<repo>")
+        return
     repos = json.loads(http_get_bytes("https://blood.so/api/v1/repositories.json").decode("utf-8"))["data"]
     repo_map = {(r.get("repository") or "").lower(): r for r in repos if r.get("repository")}
 
@@ -781,9 +952,16 @@ def cmd_audit(repo: str) -> int:
     if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo):
         print(f"Invalid repo slug '{repo}'. Expected owner/name.")
         return 2
+    import claude_workspace
+
+    if claude_workspace.in_claude_workspace(detect_platform()[1]):  # no GitHub API here, and no token is necessary
+        return claude_workspace.audit_clone(sys.modules[__name__], repo)
     tok = get_gh_token()
+    try:
+        info = json.loads(http_get_bytes(f"https://api.github.com/repos/{repo}", github_token=tok).decode("utf-8"))
+    except urllib.error.URLError:  # no GitHub API here: read the source itself
+        return claude_workspace.audit_clone(sys.modules[__name__], repo)
     print(f"=== BloodBag 7-Gate Open-Source & Security Audit: {repo} ===")
-    info = json.loads(http_get_bytes(f"https://api.github.com/repos/{repo}", github_token=tok).decode("utf-8"))
     br = info.get("default_branch", "main")
     lic = (info.get("license") or {}).get("spdx_id") or "NONE"
     stars = info.get("stargazers_count", 0)
@@ -891,7 +1069,8 @@ Prefer installed Blood CLI binaries over slower shell/Python/Chromium tools when
 | JSON query & transform | `bjq` | `jq`, `python -c "import json..."` |
 | YAML / JSON / XML / TOML / INI / CSV query | `uq` | `yq`, `xq`, Python PyYAML/ElementTree |
 | Comment-preserving TOML edit/query | `btoml` | Python `tomllib`, regex edits |
-| CSV / TSV stats, filter, slice, convert | `bcsv` | Python `csv`/`pandas`, `csvkit` |
+| CSV / TSV check, group, join, stack, compare, top rows | `bi` (then `bcsv` for a quick look) | Python `csv`/`pandas`, `csvkit` |
+| Quick chart from a CSV | `bplot draw` | `matplotlib` |
 | Stream text processing & sorting | `bawk`, `bsed`, `blood-sd`, `bsort`, `bwc`, `bcut`, `buniq` | GNU/BSD `awk`, `sed`, `sort`, PowerShell pipelines |
 | File diffing & unified patching | `bdiff` | `diff`, `patch` |
 | Disk usage & repo line counts | `bdu --json`, `blood-loc --json` | `du`, `tokei`, `cloc`, PowerShell scans |
@@ -984,19 +1163,39 @@ def find_tool(name: str) -> Optional[str]:
     ext = ".exe" if os.name == "nt" else ""
     for d in (dirs["blood_bin"], dirs["blood_browser"], dirs["bag_bin"], dirs["blood_bank"] / "bin"):
         cand = d / f"{name}{ext}"
-        if cand.exists():
+        if cand.exists() and is_blood_tool(cand):
             return str(cand)
-    return shutil.which(name)
+    found = shutil.which(name)
+    return found if found and is_blood_tool(Path(found)) else None
+
+
+def is_blood_tool(path: Path) -> bool:
+    """Another program can have the same name (the Python `markitdown`). Blood tools are binaries, not scripts, and
+    the commands that BloodBag writes itself say so in their second line."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(200)
+    except OSError:
+        return True
+    return not head.startswith(b"#!") or b"# BloodBag:" in head
 
 
 def cmd_status() -> None:
     os_key, plat = detect_platform()
+    import claude_workspace
+
+    if claude_workspace.in_claude_workspace(plat):
+        claude_workspace.status(sys.modules[__name__])
+        return
     dirs = default_dirs()
     print(f"BloodBag v{VERSION} | Host: {plat} ({platform.platform()})")
     print(f"  Blood bin dir:    {dirs['blood_bin']}")
     print(f"  BloodBag bin dir: {dirs['bag_bin']}")
     print(f"  Blood Browser:    {dirs['blood_browser']}")
     print(f"  Blood Bank dir:   {dirs['blood_bank'] / 'bin'}")
+    p = find_tool("bi")
+    print("\n--- BloodBag's own table tool (Apache-2.0) ---")
+    print(f"  {'bi':<14} {f'INSTALLED ({p})' if p else 'not installed'}")
     print("\n--- Core Compiler & Official Anomaly CLI Suite (MIT) ---")
     for name in ["blood"] + [t[0] for t in ANOMALY_CLI_TOOLS]:
         p = find_tool(name)
@@ -1005,8 +1204,9 @@ def cmd_status() -> None:
     print("\n--- Audited Community Speedup Tools (blood.so) ---")
     for name, spec in COMMUNITY_TOOLS.items():
         p = find_tool(name)
-        avail = plat in spec["assets"]
-        status = f"INSTALLED ({p})" if p else ("available (prebuilt)" if avail else "build from source on this OS")
+        status = f"INSTALLED ({p})" if p else ("available (prebuilt)" if plat in spec["assets"] else "build from source on this OS")
+        if spec.get("box_only") and not p:
+            status = "only in a Claude workspace, or built from source"
         print(f"  {name:<14} [{spec['license']:<10}] {status}")
     print("\n--- Extras ---")
     bb_head = find_tool("bhead")
@@ -1121,9 +1321,12 @@ def cmd_bench(target_dir: Optional[str]) -> None:
         uq = find_tool("uq")
         if uq:
             t_b, _ = _time_cmd([uq, ".items | length", str(yaml_file)])
-            py_code = f"txt=open(r'{yaml_file}').read(); print(txt.count('- id:'))"
+            # The same job where PyYAML is there; else only a text count, which is not a real comparison.
+            real = importlib.util.find_spec("yaml") is not None
+            py_code = (f"import yaml; print(len(yaml.safe_load(open(r'{yaml_file}'))['items']))" if real
+                       else f"txt=open(r'{yaml_file}').read(); print(txt.count('- id:'))")
             t_py, _ = _time_cmd([sys.executable, "-c", py_code])
-            rows.append(("YAML parse+query (3k items)", "uq", t_b, "Python text count", t_py))
+            rows.append(("YAML parse+query (3k items)", "uq", t_b, "PyYAML" if real else "Python text count", t_py))
 
         # Bench 8: HTML -> Markdown (blood-browser vs markitdown)
         bb = find_tool("blood-browser")
@@ -1134,9 +1337,12 @@ def cmd_bench(target_dir: Optional[str]) -> None:
         mid = find_tool("markitdown")
         if mid:
             t_b, _ = _time_cmd([mid, str(html_file)], runs=5)
+            import claude_workspace
+
+            usual = claude_workspace.usual_markitdown()
             py_code = f"import html.parser,pathlib; pathlib.Path(r'{html_file}').read_text()"
-            t_py, _ = _time_cmd([sys.executable, "-c", py_code], runs=5)
-            rows.append(("Doc->Markdown CLI startup", "markitdown", t_b, "Python startup+read", t_py))
+            t_py, _ = _time_cmd([usual, str(html_file)] if usual else [sys.executable, "-c", py_code], runs=5)
+            rows.append(("Doc->Markdown CLI startup", "markitdown", t_b, "Python markitdown" if usual else "Python startup+read", t_py))
 
         print(f"{'Workload':<30} | {'Blood Tool':<15} | {'Blood ms':>9} | {'Baseline':<26} | {'Base ms':>9} | {'Speedup':>8}")
         print("-" * 112)
@@ -1150,18 +1356,40 @@ def cmd_bench(target_dir: Optional[str]) -> None:
 # ---------------------------------------------------------------------------
 
 def main() -> int:
+    if hasattr(signal, "SIGPIPE"):  # `bloodbag ... | head` ends quietly
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     ap = argparse.ArgumentParser(prog="bloodbag", description="Safe open-source Blood tool manager & blood.so auditor for AI agents.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("status", help="Show installed Blood tools and host compatibility")
 
     p_inst = sub.add_parser("install", help="Install SHA-256 verified open-source Blood tools")
-    p_inst.add_argument("--profile", choices=["core", "recommended", "full"], default="recommended")
+    p_inst.add_argument("--profile", choices=["claude", "core", "recommended", "full"], default=None,
+                        help="Default: claude in a Claude workspace, recommended elsewhere")
     p_inst.add_argument("--tools", nargs="*", help="Install only specific named tools")
     p_inst.add_argument("--include-blood-bank", action="store_true", help="Also install SLSA-attested blood-bank coreutils bundle")
     p_inst.add_argument("--include-mcp", action="store_true", help="Also install verified blood.so read-only MCP server")
     p_inst.add_argument("--no-path", action="store_true", help="Do not modify user PATH")
     p_inst.add_argument("--dry-run", action="store_true", help="Preview actions without downloading")
+    p_inst.add_argument("--files", nargs="*", help="claude profile: release files (or folders) that you already have, in place of a download")
+
+    p_read = sub.add_parser("read", help="Text of many documents or saved web pages at the same time")
+    p_read.add_argument("out", help="Folder for the results, one file for each input. Or - to print the text")
+    p_read.add_argument("files", nargs="+", help="PPTX, DOCX, XLSX, PDF, EPUB, MSG, HTML and other files")
+    p_read.add_argument("--as", dest="how", default="markdown",
+                        choices=["markdown", "html", "links", "metadata", "tables", "screenshot", "pdf"],
+                        help="Web pages only: what to take from the page")
+
+    p_sheet = sub.add_parser("sheet", help="One tab of an Excel file as a CSV on the screen. Without a tab: the list of tabs")
+    p_sheet.add_argument("file", help="XLSX, XLSM, XLSB, XLS or ODS")
+    p_sheet.add_argument("tab", nargs="?")
+    p_sheet.add_argument("--row", type=int, help="The row with the names. Default: found by itself")
+
+    p_new = sub.add_parser("new", help="Make a small Blood program that builds, has tests and cannot use the network")
+    p_new.add_argument("folder")
+    p_new.add_argument("name")
+    p_new.add_argument("kind", nargs="?", choices=["numbers", "table"], default="numbers",
+                       help="numbers: a heavy step for each number. table: a rule for each row of a CSV")
 
     p_shim = sub.add_parser("shim", help="Manage transparent PATH shims (rg, fd, jq, awk, du)")
     p_shim.add_argument("action", choices=["enable", "disable", "status"])
@@ -1188,53 +1416,74 @@ def main() -> int:
     os_key, plat = detect_platform()
     dirs = default_dirs()
 
+    import claude_workspace
+
     if args.cmd == "status":
         cmd_status()
         return 0
 
+    if args.cmd == "new":
+        if not shutil.which("bash"):
+            print("`new` needs bash. On Windows use WSL or Git Bash, or start with `blood new`.")
+            return 2
+        return subprocess.run(["bash", str(Path(__file__).resolve().parent / "new_program.sh"), args.folder, args.name, args.kind]).returncode
+
+    if args.cmd == "read":
+        return claude_workspace.read(sys.modules[__name__], args.out, args.files, args.how)
+
+    if args.cmd == "sheet":
+        return claude_workspace.sheet(args.file, args.tab, args.row)
+
     if args.cmd == "install":
+        if args.profile is None:
+            args.profile = "claude" if claude_workspace.in_claude_workspace(plat) else "recommended"
+        if args.profile != "claude" and claude_workspace.in_claude_workspace(plat) and not args.dry_run:
+            print("In a Claude workspace use the claude profile: it runs the community tools in the box. Nothing was installed.")
+            return 2
+        if args.profile == "claude":
+            return claude_workspace.install(sys.modules[__name__], args.tools, args.files, args.dry_run)
         print(f"BloodBag install | profile={args.profile} | host={plat} | dry_run={args.dry_run}")
         selected_anomaly = [t[0] for t in ANOMALY_CLI_TOOLS]
         selected_comm = list(COMMUNITY_TOOLS.keys()) if args.profile in ("recommended", "full") else []
         want_bbank = args.include_blood_bank or args.profile == "full"
         want_mcp = args.include_mcp or args.profile in ("recommended", "full")
+        want_own, want_compiler = True, False
 
         if args.tools:
             req = set(args.tools)
+            known = set(selected_anomaly) | set(COMMUNITY_TOOLS) | {"bi", "blood", "blood-bank", "blood-so-mcp"}
+            if req - known:
+                print(f"Unknown tools: {', '.join(sorted(req - known))}. Known: {' '.join(sorted(known))}")
+                return 2
             selected_anomaly = [t for t in selected_anomaly if t in req]
-            selected_comm = [t for t in selected_comm if t in req]
+            selected_comm = [t for t in COMMUNITY_TOOLS if t in req]
             want_bbank = "blood-bank" in req
             want_mcp = "blood-so-mcp" in req
+            want_own, want_compiler = "bi" in req, "blood" in req
 
-        print("\n[1/4] Official Anomaly Blood CLI suite (MIT, SHA-256 + revocation checked):")
-        for t in selected_anomaly:
-            try:
-                install_anomaly_tool(t, plat, dirs["blood_bin"], dry_run=args.dry_run)
-            except Exception as e:
-                print(f"  [ERR] {t}: {e}")
+        missing: List[str] = []
 
-        if selected_comm:
-            print("\n[2/4] Audited community Blood tools from blood.so (CI-built + SHA-256 checked):")
-            for name in selected_comm:
-                target_bin = dirs["blood_browser"] if (name == "blood-browser" and os_key == "windows") else dirs["bag_bin"]
+        def part(title: str, names: List[str], one) -> None:
+            if names:
+                print(f"\n{title}:")
+            for n in names:
                 try:
-                    install_community_tool(name, plat, target_bin, dry_run=args.dry_run)
-                except Exception as e:
-                    print(f"  [ERR] {name}: {e}")
+                    done = one(n)
+                except Exception as e:  # noqa: BLE001 - one bad download must not stop the others
+                    print(f"  [ERR] {n}: {short_error(e)}")
+                    done = False
+                if not done:
+                    missing.append(n)
 
-        if want_bbank:
-            print("\n[3/4] SLSA-attested blood-bank coreutils bundle (MIT, SHA-256 checked):")
-            try:
-                install_blood_bank(plat, dirs["blood_bank"], dry_run=args.dry_run)
-            except Exception as e:
-                print(f"  [ERR] blood-bank: {e}")
-
-        if want_mcp:
-            print("\n[4/4] Official blood.so read-only catalog MCP server (SHA-256 checked):")
-            try:
-                install_blood_so_mcp(dirs["bag_mcp"], dry_run=args.dry_run)
-            except Exception as e:
-                print(f"  [ERR] blood-so MCP: {e}")
+        dry = args.dry_run
+        browser_bin = dirs["blood_browser"] if os_key == "windows" else dirs["bag_bin"]
+        part("Blood compiler (MIT, one fixed SHA-256)", ["blood"] * want_compiler, lambda n: install_compiler(plat, dirs["blood_bin"], dry))
+        part("Official Anomaly Blood CLI suite (MIT, SHA-256 + revocation checked)", selected_anomaly, lambda n: install_anomaly_tool(n, plat, dirs["blood_bin"], dry))
+        part("Audited community Blood tools from blood.so (CI-built + SHA-256 checked)", selected_comm,
+             lambda n: install_community_tool(n, plat, browser_bin if n == "blood-browser" else dirs["bag_bin"], dry))
+        part("SLSA-attested blood-bank coreutils bundle (MIT, SHA-256 checked)", ["blood-bank"] * want_bbank, lambda n: install_blood_bank(plat, dirs["blood_bank"], dry))
+        part("Official blood.so read-only catalog MCP server (SHA-256 checked)", ["blood-so-mcp"] * want_mcp, lambda n: install_blood_so_mcp(dirs["bag_mcp"], dry))
+        part("BloodBag's own table tool (Apache-2.0, source in scripts/bi)", ["bi"] * want_own, lambda n: install_own_tool(plat, dirs["bag_bin"], dry))
 
         if not args.no_path and not args.dry_run:
             if os_key == "windows":
@@ -1248,9 +1497,12 @@ def main() -> int:
             else:
                 print(f"\nAdd to your shell profile (~/.zshrc, ~/.bashrc, ~/.profile):")
                 print(f'  export PATH="{dirs["blood_bin"]}:{dirs["bag_bin"]}:$PATH"')
-        return 0
+        return 1 if args.tools and missing else 0  # a tool that somebody asked for by name is not there
 
     if args.cmd == "shim":
+        if claude_workspace.in_claude_workspace(plat):
+            print("There are no shims in a Claude workspace. Use the Blood names: bgrep, bfd, bjq, bawk, bdu.")
+            return 2
         manage_shims(args.action)
         return 0
 
@@ -1262,6 +1514,10 @@ def main() -> int:
         return cmd_audit(args.repo)
 
     if args.cmd == "configure":
+        if claude_workspace.in_claude_workspace(plat) and not args.path:
+            print("A Claude workspace is empty again in the next chat, so this would not stay. The user can put the default in")
+            print("Settings, Instructions for Claude. For a project folder that is kept (a git repository), add --path FOLDER.")
+            return 2
         cmd_configure(args.harness, args.scope, args.path, args.dry_run, args.remove)
         return 0
 

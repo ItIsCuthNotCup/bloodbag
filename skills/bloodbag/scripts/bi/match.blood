@@ -1,0 +1,124 @@
+/// `bi match`: finds the phrases of a list in one column. Whole words only; capitals make no difference.
+namespace bi
+
+/// A text that is ready for the search: small letters, straight apostrophes, and for each byte: is it in a letter or digit?
+pub struct Text { s: Vec<u8>, letter: Vec<bool> }
+
+/// Capitals become small for A to Z and for the accented letters of Western Europe. An emoji or a CJK character is not
+/// a letter here, so a phrase can touch it ("wow🔥" has the word "wow").
+pub fn Text.fill(mut t: Text, src: [u8]) {
+    t.s.clear()
+    t.letter.clear()
+    let is = false
+    let n = src.len()
+    let i: u64 = 0
+    while i < n {
+        let c = src[i]
+        if c == 0xE2 && i + 2 < n && src[i + 1] == 0x80 && (src[i + 2] == 0x98 || src[i + 2] == 0x99) {
+            t.s.push('\'')   // the curly apostrophe of a phone
+            t.letter.push(false)
+            i += 3
+            continue
+        }
+        if c < 0x80 || c >= 0xC0 {   // the first byte of a character decides for all of its bytes
+            is = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                || (c >= 0xC3 && c <= 0xDF) || c == 0xE0 || c == 0xE1 || (c >= 0xEA && c <= 0xED)
+        }
+        let accent = i > 0 && src[i - 1] == 0xC3 && c >= 0x80 && c <= 0x9E && c != 0x97
+        t.s.push(if accent || (c >= 'A' && c <= 'Z') { c + 32 } else { c })
+        t.letter.push(is)
+        i += 1
+    }
+}
+
+/// The phrases, and for each first byte the numbers of the phrases that start with it.
+pub struct Phrases { all: Vec<Vec<u8>>, start: Vec<Vec<u64>> }
+
+pub fn phrases(list: str) -> Phrases {
+    let all = Vec.new<Vec<u8>>()
+    let start = [Vec.new<u64>() for _ in 0..256]
+    let t = Text { s: [], letter: [] }
+    for line in list.lines() {
+        t.fill(std.bytes.of_str(line.trim()).view_of())
+        if t.s.is_empty() { continue }
+        start[t.s[0].to_u64()].push(all.len())
+        all.push(t.s.clone())
+    }
+    Phrases { all, start }
+}
+
+/// Fills `seen` with the numbers of the phrases that are in the text.
+pub fn find(t: Text, ph: Phrases, mut seen: Vec<u64>) {
+    seen.clear()
+    let n = t.s.len()
+    for i in 0..n {
+        if i > 0 && t.letter[i - 1] && t.letter[i] { continue }   // not the start of a word
+        for k in ph.start[t.s[i].to_u64()].view_of() {
+            let end = i + ph.all[k].len()
+            if end > n || (end < n && t.letter[end] && t.letter[end - 1]) { continue }   // not the end of a word
+            if t.s[i..end] == ph.all[k][0..end - i] && !seen.contains(k) { seen.push(k) }
+        }
+    }
+}
+
+fn match_part(data: [u8], from: u64, to: u64, slot: [u64], ph: Phrases) -> (Vec<u8>, Count, Vec<u64>, Read) {
+    let b = std.bytes.Bytes.with_capacity((to - from) * 5 / 4)
+    let t = Text { s: [], letter: [] }
+    let seen = Vec.new<u64>()
+    let n = Count { hit: 0, all: 0 }
+    let each = Vec.filled<u64>(ph.all.len(), 0)
+    let read = each_row(data, from, to, slot, 1) { a, z, c =>
+        if c[0].esc { t.fill(field_text(data, c[0]).view_of()) } else { t.fill(data[c[0].a..c[0].b]) }
+        find(t, ph, mut seen)
+        n.all += 1
+        b.push_bytes(data[a..z])
+        b.push_byte(',')
+        b.push_u64(seen.len())
+        b.push_byte(',')
+        if !seen.is_empty() {
+            n.hit += 1
+            let first = NONE
+            for k in seen {
+                first = std.num.min(first, k)
+                each[k] += 1
+            }
+            put_field(mut b, ph.all[first].view_of())
+        }
+        b.push_byte('\n')
+    }
+    (std.bytes.Bytes.into_vec(move b), n, each, read)
+}
+
+pub fn match_rows(data: [u8], h: Head, col: u64, ph: Phrases) -> Out needs { std.tasks.Tasks } {
+    let out = no_out()
+    out.head.push_bytes(head_line(data))
+    out.head.push_str(",phrases,first_phrase\n")
+    let slot = Vec.filled<u64>(h.names.len(), NONE)
+    slot[col] = 0
+    let work = parts(data, h.body, std.tasks.Tasks.width())
+    let done = std.tasks.par_map(work.view_of()) { p => match_part(data, p.0, p.1, slot.view_of(), ph) }
+    if !fits(work.view_of(), [d.3 for d in done].view_of()) { done = [match_part(data, h.body, data.len(), slot.view_of(), ph)] }
+    let read = add_up([d.3 for d in done].view_of())
+    let hits: u64 = 0
+    let rows: u64 = 0
+    let each = Vec.filled<u64>(ph.all.len(), 0)
+    for d in move done {
+        let (text, n, seen, _) = move d
+        hits += n.hit
+        rows += n.all
+        for k in 0..each.len() { each[k] += seen[k] }
+        out.body.push(move text)
+    }
+    out.notes.push("${part_of(hits, rows)} rows have one or more of the ${ph.all.len()} phrases")
+    let order = [k for k in 0..each.len()]
+    order.sort_by { x, y => order_of(each[y], each[x]) }
+    let line = std.bytes.Bytes.new()
+    for i in 0..std.num.min(order.len(), 8) {
+        if each[order[i]] == 0 { break }
+        if i > 0 { line.push_str("; ") }
+        line.push_str("${lossy(ph.all[order[i]].view_of())} ${each[order[i]]}")
+    }
+    if !line.is_empty() { out.notes.push("most common: ${lossy(line.view_of())}") }
+    judge(mut out, data, read, "")
+    out
+}

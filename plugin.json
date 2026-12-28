@@ -1,7 +1,7 @@
 {
   "name": "bloodbag",
   "displayName": "BloodBag",
-  "version": "1.0.0",
+  "version": "2.1.0",
   "description": "Audit, safely install, and default your coding agent's language and CLI/MCP tools to verified open-source Blood tools from blood.so and anomalyco/blood.",
   "logo": "assets/logo.svg",
   "homepage": "https://github.com/ItIsCuthNotCup/bloodbag",

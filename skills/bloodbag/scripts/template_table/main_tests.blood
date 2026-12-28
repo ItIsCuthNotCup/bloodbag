@@ -1,0 +1,26 @@
+/// Test the rule on small rows, and the whole program on a small table.
+namespace APPNAME
+
+fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s).view_of().to_vec() }
+
+fn value(text: str, likes: str) -> str {
+    let b = std.bytes.Bytes.new()
+    one_row([bytes(text), bytes(likes)], mut b)
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+test "the rule for one row" {
+    assert value("Need it!", "1,200") == "1206"
+    assert value("", "") == "0"
+}
+
+test "rows stay as they are, and get one more field" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let out = all_rows(bytes("id,likes,text\n1,5,\"a, \"\"b\"\"\"\n2,,x\n").view_of())?
+        assert std.text.from_utf8_lossy(out.view_of()) == "id,likes,text,score\n1,5,\"a, \"\"b\"\"\",7\n2,,x,1\n"
+    }
+}
+
+test "a column that is not there gives a clear message" {
+    provide { std.tasks.Tasks.Deterministic } { assert (try all_rows(bytes("a,b\n1,2\n").view_of())).is_err() }
+}

@@ -1,0 +1,15 @@
+/// Test the fast code against a slow, simple version on random input. Keep the work small here: tests run in a slow test machine.
+namespace APPNAME
+
+test "the parallel version gives the same results in the same order" (seed: u64, mut random: std.Tape) {
+    let xs = Vec.new<f64>()
+    for _ in 0..1 + random.pick(4) { xs.push(random.pick(1000).to_f64() / 100.0) }
+    let plain = Vec.new<f64>()
+    for x in xs { plain.push(heavy(x, 20)) }
+    provide { std.tasks.Tasks.Deterministic } { assert all_heavy(xs, 20) == plain }
+}
+
+test "empty lines and spaces are skipped" {
+    let xs = numbers(" 1.5\n\n-2 \n")?
+    assert xs == [1.5, -2.0]
+}

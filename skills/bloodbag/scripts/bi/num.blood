@@ -1,0 +1,169 @@
+/// Numbers and dates as text.
+namespace bi
+
+const TENS: [f64; 19] = [1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0,
+    10000000000.0, 100000000000.0, 1000000000000.0, 10000000000000.0, 100000000000000.0, 1000000000000000.0,
+    10000000000000000.0, 100000000000000000.0, 1000000000000000000.0]
+
+/// The number in a field, or nothing. Reads 12, -0.5, 1.2e-7 and also 1,204 and $1,204.50 and 4.7%.
+/// `styled` tells that it had a comma, a $ or a %.
+pub fn number(s: [u8]) -> Option<(f64, bool)> {
+    let a: u64 = 0
+    let b = s.len()
+    while a < b && s[a] == ' ' { a += 1 }
+    while b > a && s[b - 1] == ' ' { b -= 1 }
+    if a == b { return .None }
+    let styled = false
+    let neg = s[a] == '-'
+    if neg || s[a] == '+' { a += 1 }
+    if a < b && s[a] == '$' {
+        a += 1
+        styled = true
+    }
+    if b > a && s[b - 1] == '%' {
+        b -= 1
+        styled = true
+    }
+    let whole: u64 = 0
+    let digits: u64 = 0
+    let after: u64 = 0
+    let dot = false
+    let i = a
+    while i < b {
+        let c = s[i]
+        if c >= '0' && c <= '9' {
+            if digits == 18 { return slow_number(s[a..b], neg, styled) }
+            whole = whole * 10 + (c - '0').to_u64()
+            if whole > 0 { digits += 1 }
+            if dot { after += 1 }
+        } else if c == '.' && !dot {
+            dot = true
+        } else if c == ',' && !dot && i > a && i + 3 < b + 0 && (i + 4 >= b || s[i + 4] == ',' || s[i + 4] == '.') && s[i + 1] != ',' {
+            styled = true
+        } else if (c == 'e' || c == 'E') && i > a {
+            return slow_number(s[a..b], neg, styled)
+        } else {
+            return .None
+        }
+        i += 1
+    }
+    if i == a || (dot && i == a + 1) { return .None }
+    // Up to 15 digits and a power of ten up to 10^18: this division is exact to the last bit.
+    if whole > 9_007_199_254_740_992 && after > 0 { return slow_number(s[a..b], neg, styled) }
+    if after > 18 { return slow_number(s[a..b], neg, styled) }
+    let x = whole.to_f64() / TENS[after]
+    .Some((if neg { 0.0 - x } else { x }, styled))
+}
+
+@cold
+priv fn slow_number(s: [u8], neg: bool, styled: bool) -> Option<(f64, bool)> {
+    let t = std.bytes.Bytes.new()
+    for c in s { if c != ',' { t.push_byte(c) } }
+    let text = t.to_str() catch { _ => return .None }
+    let x = std.num.parse_f64(text) catch { _ => return .None }
+    .Some((if neg { 0.0 - x } else { x }, styled))
+}
+
+/// 1204, 0.0471, 33.3333. At most `places` digits after the point, and no zeros at the end.
+pub fn put_number(mut out: std.bytes.Bytes, x: f64, places: u64) {
+    if x.is_nan() || x.is_infinite() { return }
+    let neg = x < 0.0
+    let y = if neg { 0.0 - x } else { x }
+    if y >= 9.0e15 {
+        out.push_str("$x")
+        return
+    }
+    let p = places
+    while p < 12 && y > 0.0 && y * TENS[p] < 100.0 { p += 1 }   // keep three figures of a small number
+    let scaled = (y * TENS[p] + 0.5).floor()
+    if scaled >= 1.8e19 {
+        out.push_str("$x")
+        return
+    }
+    let n = scaled.to_u64()
+    let unit = TENS[p].to_u64()
+    if neg && n > 0 { out.push_byte('-') }
+    out.push_u64(n / unit)
+    let rest = n % unit
+    if rest == 0 { return }
+    while rest % 10 == 0 {
+        rest = rest / 10
+        p -= 1
+    }
+    out.push_byte('.')
+    let lead = TENS[p - 1].to_u64()
+    while lead > rest {
+        out.push_byte('0')
+        lead = lead / 10
+    }
+    out.push_u64(rest)
+}
+
+@derive(Copy)
+pub struct Day { y: u64, m: u64, d: u64 }
+
+fn two(s: [u8], at: u64) -> u64 { (s[at] - '0').to_u64() * 10 + (s[at + 1] - '0').to_u64() }
+
+fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// The date at the start of a field: 2026-12-28..., or 12/28/2026... as in the United States.
+pub fn day(s: [u8]) -> Option<Day> {
+    if s.len() >= 10 && s[4] == '-' && s[7] == '-' {
+        for i in 0..10 { if i != 4 && i != 7 && !digit(s[i]) { return .None } }
+        return good_day(Day { y: two(s, 0) * 100 + two(s, 2), m: two(s, 5), d: two(s, 8) })
+    }
+    let part = [0u64, 0, 0]
+    let k: u64 = 0
+    let size: u64 = 0
+    for c in s {
+        if digit(c) && size < 4 {
+            part[k] = part[k] * 10 + (c - '0').to_u64()
+            size += 1
+        } else if c == '/' && k < 2 && size > 0 {
+            k += 1
+            size = 0
+        } else {
+            if k == 2 && (c == ' ' || c == ',' || c == 'T') { break }
+            return .None
+        }
+    }
+    if k != 2 || size == 0 { return .None }
+    good_day(Day { y: if part[2] < 100 { part[2] + 2000 } else { part[2] }, m: part[0], d: part[1] })
+}
+
+fn good_day(d: Day) -> Option<Day> {
+    if d.m >= 1 && d.m <= 12 && d.d >= 1 && d.d <= 31 && d.y >= 1900 { .Some(d) } else { .None }
+}
+
+/// Days from 0000-03-01, for weeks.
+pub fn day_number(d: Day) -> u64 {
+    let y = if d.m <= 2 { d.y - 1 } else { d.y }
+    let m = if d.m <= 2 { d.m + 9 } else { d.m - 3 }
+    y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + d.d - 1
+}
+
+pub fn from_day_number(n: u64) -> Day {
+    let era = n / 146097
+    let e = n % 146097
+    let yoe = (e - e / 1460 + e / 36524 - e / 146096) / 365
+    let doy = e - (yoe * 365 + yoe / 4 - yoe / 100)
+    let m = (doy * 5 + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    Day { y: yoe + era * 400 + (if month <= 2 { 1u64 } else { 0u64 }), m: month, d: doy - (m * 153 + 2) / 5 + 1 }
+}
+
+pub fn put_day(mut out: std.bytes.Bytes, d: Day, parts: u64) {
+    out.push_u64(d.y)
+    if parts >= 2 { put_two(mut out, d.m) }
+    if parts >= 3 { put_two(mut out, d.d) }
+}
+
+fn put_two(mut out: std.bytes.Bytes, n: u64) {
+    out.push_byte('-')
+    out.push_byte('0' + (n / 10).to_u8())
+    out.push_byte('0' + (n % 10).to_u8())
+}
+
+pub fn order_of(a: u64, b: u64) -> std.Ordering {
+    if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal }
+}

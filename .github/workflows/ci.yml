@@ -10,20 +10,25 @@ permissions:
 
 jobs:
   verify:
+    name: Python ${{ matrix.python }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.12"]
+        include:
+          - os: ubuntu-24.04
+            python: "3.9"
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Compile-check Python scripts
-        run: python -m py_compile skills/bloodbag/scripts/bloodbag.py tests/test_bloodbag.py
+        run: python -m compileall -q skills/bloodbag/scripts tests tools
       - name: Run unit test suite
         run: python -m unittest discover -s tests -v
       - name: Validate manifests & skill frontmatter
@@ -42,3 +47,66 @@ jobs:
         run: |
           python skills/bloodbag/scripts/bloodbag.py --help
           python skills/bloodbag/scripts/bloodbag.py install --profile core --dry-run
+          python skills/bloodbag/scripts/bloodbag.py install --tools bi uq markitdown --dry-run
+      - name: Build the skill file for Claude
+        run: python tools/make_skill.py
+
+  claude-workspace:
+    name: Every tool and the locked box (Linux)
+    runs-on: ubuntu-24.04
+    # As root, because a Claude workspace runs as root, and Ubuntu 24.04 does not let other users make a box.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install every tool, each with its fixed SHA-256
+        run: sudo -H python3 skills/bloodbag/scripts/bloodbag.py install --profile claude
+      - name: Test the box, with 9 attempts to break out
+        run: sudo -H bash tests/box_test.sh
+      - name: Compare the table tool with simple Python code
+        run: sudo -H python3 tests/bi_test.py bi 40
+
+  table-tool-source:
+    name: The table tool comes from its source (Linux)
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04 # clang 18 and GCC 13, as in a Claude workspace. The runner itself also has other versions
+    steps:
+      - name: Get the linker
+        run: apt-get update -q && apt-get install -qy --no-install-recommends ca-certificates curl python3 clang-18 lld-18
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build it again and compare every bit of the code and the data
+        run: bash skills/bloodbag/scripts/bi/build.sh
+
+  table-tool-elsewhere:
+    name: The table tool on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true # new on these systems. Remove this line after the first good run
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Get the compiler (Mac)
+        if: runner.os == 'macOS'
+        run: python skills/bloodbag/scripts/bloodbag.py install --tools blood
+      - name: Get the compiler (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $file = "$env:RUNNER_TEMP\blood.zip"
+          Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-windows-x86_64.zip" -OutFile $file
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914") { throw "wrong SHA-256" }
+          Expand-Archive $file "$env:LOCALAPPDATA\Programs\Blood"
+      - name: Build it from the source
+        run: python skills/bloodbag/scripts/bloodbag.py install --tools bi --no-path
+      - name: Compare it with simple Python code
+        shell: bash
+        run: python tests/bi_test.py "$(python -c "import sys; sys.path.insert(0, 'skills/bloodbag/scripts'); import bloodbag; print(bloodbag.find_tool('bi'), end='')")" 40

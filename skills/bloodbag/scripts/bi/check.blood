@@ -1,0 +1,299 @@
+/// `bi check`: what is in each column, and what is strange.
+namespace bi
+
+pub struct Col {
+    filled: u64
+    blank: u64
+    seen: Set<u64>
+    nums: u64
+    styled: u64
+    sum: f64
+    lo: f64
+    hi: f64
+    days: u64
+    us_days: u64
+    first_day: u64
+    last_day: u64
+    first_text: Vec<u8>
+    last_text: Vec<u8>
+    odd: Vec<u8>        // the first value that is not a number
+    spaces: u64
+    short_id: u64       // 7.3E+18: an ID that a spreadsheet made shorter
+    short_text: Vec<u8>
+    top: Map<Vec<u8>, u64>
+    many: bool
+}
+
+const TOP_LIMIT: u64 = 400
+
+fn Col.new() -> Col {
+    Col { filled: 0, blank: 0, seen: Set.new<u64>(), nums: 0, styled: 0, sum: 0.0, lo: 0.0, hi: 0.0, days: 0, us_days: 0,
+        first_day: NONE, last_day: 0, first_text: [], last_text: [], odd: [], spaces: 0, short_id: 0, short_text: [],
+        top: Map.new<Vec<u8>, u64>(), many: false }
+}
+
+fn short_id(f: [u8]) -> bool {
+    if f.len() < 5 || f.len() > 14 { return false }
+    for i in 1..f.len() - 1 { if (f[i] == 'E' || f[i] == 'e') && f[i + 1] == '+' { return digit(f[0]) && digit(f[f.len() - 1]) } }
+    false
+}
+
+fn Col.add(mut c: Col, f: [u8]) {
+    if f.is_empty() {
+        c.blank += 1
+        return
+    }
+    c.filled += 1
+    let _ = c.seen.insert(std.hash.xxh64(f, 0))
+    if f[0] <= ' ' || f[f.len() - 1] <= ' ' { c.spaces += 1 }
+    if number(f) is .Some(x) {
+        if c.nums == 0 {
+            c.lo = x.0
+            c.hi = x.0
+        }
+        c.nums += 1
+        c.sum += x.0
+        c.lo = std.num.min(c.lo, x.0)
+        c.hi = std.num.max(c.hi, x.0)
+        if x.1 { c.styled += 1 }
+        if short_id(f) {
+            if c.short_id == 0 { c.short_text = f.to_vec() }
+            c.short_id += 1
+        }
+    } else {
+        if c.odd.is_empty() { c.odd = f.to_vec() }
+        if day(f) is .Some(d) {
+            let n = day_number(d)
+            c.days += 1
+            if f.len() < 10 || f[4] != '-' { c.us_days += 1 }
+            c.first_day = std.num.min(c.first_day, n)
+            c.last_day = std.num.max(c.last_day, n)
+        }
+    }
+    if c.filled == 1 || std.bytes.cmp(f, c.first_text.view_of()) == std.Ordering.Less { c.first_text = f.to_vec() }
+    if c.filled == 1 || std.bytes.cmp(f, c.last_text.view_of()) == std.Ordering.Greater { c.last_text = f.to_vec() }
+    if !c.many {
+        if c.top.index_of_slice_opt(f) is .Some(_) {
+            let k = f.to_vec()
+            let n = c.top.lookup(k) ?? 0
+            c.top.insert(move k, n + 1)
+        } else if c.top.len() < TOP_LIMIT && f.len() <= 80 {
+            c.top.insert(f.to_vec(), 1)
+        } else {
+            c.many = true
+            c.top = Map.new<Vec<u8>, u64>()
+        }
+    }
+}
+
+fn Col.join(mut a: Col, b: Col) {
+    if b.nums > 0 {
+        a.lo = if a.nums == 0 { b.lo } else { std.num.min(a.lo, b.lo) }
+        a.hi = if a.nums == 0 { b.hi } else { std.num.max(a.hi, b.hi) }
+    }
+    if b.filled > 0 {
+        if a.filled == 0 || std.bytes.cmp(b.first_text.view_of(), a.first_text.view_of()) == std.Ordering.Less { a.first_text = b.first_text.clone() }
+        if a.filled == 0 || std.bytes.cmp(b.last_text.view_of(), a.last_text.view_of()) == std.Ordering.Greater { a.last_text = b.last_text.clone() }
+    }
+    if a.odd.is_empty() { a.odd = b.odd.clone() }
+    a.filled += b.filled
+    a.blank += b.blank
+    a.nums += b.nums
+    a.styled += b.styled
+    a.sum += b.sum
+    a.days += b.days
+    a.us_days += b.us_days
+    a.first_day = std.num.min(a.first_day, b.first_day)
+    a.last_day = std.num.max(a.last_day, b.last_day)
+    a.spaces += b.spaces
+    if a.short_id == 0 { a.short_text = b.short_text.clone() }
+    a.short_id += b.short_id
+    for h in b.seen.items_view() { let _ = a.seen.insert(h) }
+    if b.many { a.many = true }
+    if a.many {
+        a.top = Map.new<Vec<u8>, u64>()
+    } else {
+        for k in b.top.keys_view() {
+            let n = (a.top.lookup(k) ?? 0) + (b.top.lookup(k) ?? 0)
+            a.top.insert(k.clone(), n)
+        }
+        if a.top.len() > TOP_LIMIT * 2 { a.many = true }
+    }
+}
+
+struct Part { cols: Vec<Col>, count: Count, long: u64, short: u64, bad: u64, strange: u64, broken: u64, seen: Set<u64>, read: Read }
+
+fn check_part(data: [u8], from: u64, to: u64, s: Slots, conds: [Cond], n: u64) -> Part {
+    let p = Part { cols: [Col.new() for _ in 0..n], count: Count { hit: 0, all: 0 }, long: 0, short: 0, bad: NONE, strange: NONE, broken: NONE,
+        seen: Set.new<u64>(), read: Read { next: 0, open: NONE, odd: 0 } }
+    p.read = each_row(data, from, to, s.slot.view_of(), n + 1) { a, z, c =>
+        p.count.all += 1
+        if c[n].a != 0 || (n > 1 && c[n - 1].a == 0) {
+            if c[n].a != 0 { p.long += 1 } else { p.short += 1 }
+            if p.bad == NONE { p.bad = a }
+        }
+        if conds.is_empty() || passes(data, c, conds) {
+            p.count.hit += 1
+            let _ = p.seen.insert(std.hash.xxh64(data[a..z], 0))
+            for i in 0..n {
+                let f = c[i]
+                if f.a > 0 && data[f.a - 1] == '"' && f.b + 1 < data.len() && data[f.b + 1] != ',' && data[f.b + 1] != '\n' && data[f.b + 1] != '\r' {
+                    if p.strange == NONE { p.strange = f.a }
+                }
+                if f.esc { p.cols[i].add(field_text(data, f).view_of()) } else { p.cols[i].add(data[f.a..f.b]) }
+            }
+        }
+    }
+    p.broken = broken_at(data, from, std.num.min(p.read.next, data.len()))
+    p
+}
+
+/// The first place with characters that a wrong conversion made: a question mark in a box, or such as \u{c3}\u{a9} for an accent.
+fn broken_at(data: [u8], from: u64, to: u64) -> u64 {
+    let best = NONE
+    let i = from
+    while i + 3 <= to {
+        i = data.find_byte(i, to, 0xEF)
+        if i + 3 > to { break }
+        if data[i + 1] == 0xBF && data[i + 2] == 0xBD {
+            best = i
+            break
+        }
+        i += 1
+    }
+    i = from
+    while i + 4 <= to {
+        i = data.find_byte(i, to, 0xC3)
+        if i + 4 > to || i >= best { break }
+        let accent = data[i + 1] == 0x83 && data[i + 2] == 0xC2
+        let dash = data[i + 1] == 0xA2 && data[i + 2] == 0xE2 && data[i + 3] == 0x82
+        let emoji = data[i + 1] == 0xB0 && data[i + 2] == 0xC5 && data[i + 3] == 0xB8
+        if accent || dash || emoji { return i }
+        i += 1
+    }
+    best
+}
+
+/// What is in each column, and what is strange. `s` gives column number i the place i.
+pub fn check(data: [u8], h: Head, s: Slots, conds: [Cond], key: u64) -> Out needs { std.tasks.Tasks } {
+    let out = no_out()
+    let n = h.names.len()
+    let work = parts(data, h.body, std.tasks.Tasks.width())
+    let done = std.tasks.par_map(work.view_of()) { p => check_part(data, p.0, p.1, s, conds, n) }
+    if !fits(work.view_of(), [d.read for d in done].view_of()) { done = [check_part(data, h.body, data.len(), s, conds, n)] }
+    let read = add_up([d.read for d in done].view_of())
+    let cols = [Col.new() for _ in 0..n]
+    let count = Count { hit: 0, all: 0 }
+    let long: u64 = 0
+    let short: u64 = 0
+    let bad = NONE
+    let strange = NONE
+    let broken = NONE
+    let seen = Set.new<u64>()
+    for d in done {
+        for i in 0..n { Col.join(mut cols[i], d.cols[i]) }
+        count.hit += d.count.hit
+        count.all += d.count.all
+        long += d.long
+        short += d.short
+        bad = std.num.min(bad, d.bad)
+        strange = std.num.min(strange, d.strange)
+        broken = std.num.min(broken, d.broken)
+        for r in d.seen.items_view() { let _ = seen.insert(r) }
+    }
+    if read.open != NONE { out.notes.push("a quote opens in line ${line_of(data, read.open)} and never closes, so all rows after it are lost. Repair the file or export it again") }
+    if strange != NONE { out.notes.push("there is text after a closing quote in line ${line_of(data, strange)}: that text is not used, and the columns can be wrong") }
+    if broken != NONE { out.notes.push("broken characters, for example in line ${line_of(data, broken)}: '${lossy(near(data, broken))}'. The text went through a wrong conversion") }
+    if !conds.is_empty() { out.notes.push("${part_of(count.hit, count.all)} rows pass --where. The numbers are for these rows") }
+    let b = std.bytes.Bytes.new()
+    b.push_str("column,filled,blank,different,smallest,largest,sum,mean,most common\n")
+    for i in 0..n {
+        let c = cols[i]
+        put_field(mut b, std.bytes.of_str(h.names[i]).view_of())
+        b.push_str(",${c.filled},${c.blank},${c.seen.len()},")
+        let numeric = c.nums > 0 && c.nums * 10 >= c.filled * 9 && c.short_id == 0
+        let dated = c.days > 0 && c.days * 10 >= c.filled * 9
+        let id = numeric && c.hi >= 1.0e12
+        if numeric && !id {
+            put_number(mut b, c.lo, 4)
+            b.push_byte(',')
+            put_number(mut b, c.hi, 4)
+            b.push_byte(',')
+            put_number(mut b, c.sum, 4)
+            b.push_byte(',')
+            put_mean(mut b, c.sum / c.nums.to_f64())
+        } else if dated {
+            put_day(mut b, from_day_number(c.first_day), 3)
+            b.push_byte(',')
+            put_day(mut b, from_day_number(c.last_day), 3)
+            b.push_str(",,")
+        } else {
+            put_field(mut b, cut(c.first_text.view_of()))
+            b.push_byte(',')
+            put_field(mut b, cut(c.last_text.view_of()))
+            b.push_str(",,")
+        }
+        b.push_byte(',')
+        let tops = Vec.new<(u64, str)>()
+        for k in c.top.keys_view() { tops.push((c.top.lookup(k) ?? 0, lossy(k.view_of()))) }
+        tops.sort_by { x, y => if x.0 == y.0 { std.bytes.cmp(x.1, y.1) } else { order_of(y.0, x.0) } }
+        if !tops.is_empty() && tops[0].0 > 1 {
+            let line = std.bytes.Bytes.new()
+            for j in 0..std.num.min(tops.len(), 4) {
+                if j > 0 { line.push_str("; ") }
+                line.push_str("${tops[j].1} ${tops[j].0}")
+            }
+            put_field(mut b, line.view_of())
+        }
+        b.push_byte('\n')
+
+        let name = h.names[i].clone()
+        if c.nums > 0 && !numeric && c.nums * 2 >= c.filled && c.short_id == 0 { out.notes.push("$name: ${c.filled - c.nums} of ${c.filled} are not numbers, for example '${lossy(cut(c.odd.view_of()))}'") }
+        if numeric && c.nums < c.filled { out.notes.push("$name: ${c.filled - c.nums} of ${c.filled} are not numbers, for example '${lossy(cut(c.odd.view_of()))}'") }
+        if numeric && c.styled > 0 { out.notes.push("$name: ${c.styled} numbers have a comma, a $$ or a %") }
+        if c.short_id > 0 { out.notes.push("$name: ${c.short_id} IDs were made shorter by a spreadsheet, such as '${lossy(c.short_text.view_of())}'. They are lost: get the IDs again") }
+        if dated && c.days < c.filled { out.notes.push("$name: ${c.filled - c.days} of ${c.filled} are not dates") }
+        if dated && c.us_days > 0 && c.us_days < c.days { out.notes.push("$name: two styles of dates, ${c.days - c.us_days} like 2026-12-28 and ${c.us_days} like 12/28/2026") }
+        if c.spaces > 0 { out.notes.push("$name: ${c.spaces} values start or end with a space") }
+        if c.filled == 0 { out.notes.push("$name: the column is empty") }
+        let small = Map.new<Vec<u8>, str>()
+        for t in tops {
+            let f = fold(trim(std.bytes.of_str(t.1).view_of()))
+            if small.lookup(f) is .Some(o) {
+                out.notes.push("$name: '$o' and '${t.1}' are the same word in two spellings")
+                break
+            }
+            small.insert(move f, t.1.clone())
+        }
+    }
+    out.head.push_str("rows,${count.hit}\ncolumns,$n\nrows that are the same as another row,${count.hit - seen.len()}\n")
+    if key != NONE {
+        let x = index(data, h, key)
+        out.head.push_str("rows that repeat a ${h.names[key]},${x.twice}\nrows with no ${h.names[key]},${x.blank}\n")
+        if x.twice > 0 { out.notes.push("${h.names[key]} is not unique, for example '${x.example}'") }
+    }
+    out.head.push_str("\n")
+    if long + short > 0 {
+        out.notes.push("$long rows have too many fields and $short have too few, so values can be in a wrong column. The first one is at line ${line_of(data, bad)}")
+    }
+    out.body.push(std.bytes.Bytes.into_vec(move b))
+    out
+}
+
+/// Some text before and after a place, on the same line.
+fn near(data: [u8], at: u64) -> [u8] {
+    let a = at
+    while a > 0 && at - a < 12 && data[a - 1] != '\n' && data[a - 1] != ',' { a -= 1 }
+    while a < at && data[a] >= 0x80 && data[a] < 0xC0 { a += 1 }
+    let b = at
+    while b < data.len() && b - at < 12 && data[b] != '\n' && data[b] != ',' { b += 1 }
+    while b < data.len() && data[b] >= 0x80 && data[b] < 0xC0 { b += 1 }
+    data[a..b]
+}
+
+fn cut(f: [u8]) -> [u8] {
+    if f.len() <= 40 { return f }
+    let b: u64 = 40
+    while b > 30 && f[b] >= 0x80 && f[b] < 0xC0 { b -= 1 }   // do not cut a character in two
+    f[0..b]
+}

@@ -1,0 +1,49 @@
+/// Reads numbers (one per line) from a file, does the heavy step on every CPU, and prints one result per line.
+/// Replace `heavy` and the input and output around it.
+namespace APPNAME
+
+/// The hot loop: one input in, one result out. Keep files, text and printing out of it.
+pub fn heavy(x: f64, terms: u64) -> f64 {
+    let acc = 0.0
+    for i in 1..terms + 1 { acc += std.f64.sin(x * i.to_f64()) / i.to_f64() }
+    acc
+}
+
+/// Fills `out` in parallel. Each worker gets its own part of `out`, so no lock is necessary.
+pub fn all_heavy(xs: [f64], terms: u64) -> Vec<f64> needs { std.tasks.Tasks } {
+    let out = Vec.filled<f64>(xs.len(), 0.0)
+    std.tasks.par_for_chunks_mut(mut out, 1) { i, mut part => part[0] = heavy(xs[i], terms) }
+    out
+}
+
+pub fn numbers(text: str) -> Vec<f64> fails { std.Malformed } {
+    let xs = Vec.new<f64>()
+    for line in text.lines() {
+        if !line.trim().is_empty() { xs.push(std.num.parse_f64(line.trim())?) }
+    }
+    xs
+}
+
+fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let xs = numbers(std.sys.Fs.read_text(args[0])?)?
+    let text = std.bytes.Bytes.new()
+    for y in all_heavy(xs, 200000) { text.push_str("$y\n") }
+    std.sys.Stdio.write_out(text)?
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("usage: APPNAME <file with one number per line>")
+        return 2
+    }
+    provide { std.tasks.PoolTasks } {
+        try {
+            run(args)?
+            0
+        } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("APPNAME: cannot read $path"); 1 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("APPNAME: a line is not a number"); 1 }
+        }
+    }
+}

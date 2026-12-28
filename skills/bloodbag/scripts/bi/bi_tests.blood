@@ -1,0 +1,138 @@
+namespace bi
+
+fn csv(s: str) -> Vec<u8> { std.bytes.of_str(s).view_of().to_vec() }
+
+fn body(o: Out) -> str {
+    let b = std.bytes.Bytes.new()
+    for p in o.body { b.push_bytes(p.view_of()) }
+    lossy(b.view_of())
+}
+
+const POSTS: str = "id,platform,likes,views,day\n1,TikTok,10,100,2026-11-30\n2,tiktok,\"1,000\",200,2026-12-01\n3,Instagram,,50,12/5/2026\n3,Instagram,7,60,\n"
+
+fn group_of(text: str, by: str, show: str, where: str) -> Out fails { Stop } {
+    provide { std.tasks.Tasks.Deterministic } {
+        let data = csv(text)
+        let h = head(data.view_of())
+        let s = Slots.none(h)
+        let keys = read_keys(h, mut s, by)?
+        let shows = read_shows(h, mut s, show)?
+        let conds = Vec.new<Cond>()
+        if !where.is_empty() { conds.push(read_cond(h, mut s, where)?) }
+        group(data.view_of(), h, s, Plan { keys, shows, conds }, Style { total: !by.contains(","), wide: by.contains(","), sort_by: NONE })
+    }
+}
+
+test "group: sums, rates, months, bands and a total" {
+    let g = group_of(POSTS, "fold:platform", "n,sum:likes,mean:views,ratio:likes/views", "")?
+    assert lossy(g.head.view_of()) == "platform,n,sum:likes,mean:views,ratio:likes/views\ninstagram,2,7,55,6.364\ntiktok,2,1010,150,336.667\nTOTAL,4,1017,102.5,248.049\n"
+    let m = group_of(POSTS, "month:day", "n", "")?
+    assert lossy(m.head.view_of()) == "month of day,n\n,1\n2026-11,1\n2026-12,2\nTOTAL,4\n"
+    let b = group_of(POSTS, "band:views:60/200", "n,median:views", "platform=TIKTOK")?
+    assert lossy(b.head.view_of()) == "band of views,n,median:views\n60 to under 200,1,100\n200+,1,200\nTOTAL,2,150\n"
+}
+
+test "group: a wide table" {
+    let g = group_of(POSTS, "month:day,fold:platform", "n", "")?
+    assert lossy(g.head.view_of()) == "month of day,instagram,tiktok\n,1,\n2026-11,,1\n2026-12,1,1\n"
+    let b = group_of(POSTS, "fold:platform,band:views:60/200", "sum:likes", "")?
+    assert lossy(b.head.view_of()) == "platform,under 60,60 to under 200,200+\ninstagram,,7,\ntiktok,,10,1000\n"
+}
+
+test "group: a quote that never closes stops it" {
+    let g = group_of("a,b\n1,\"x\n2,y\n", "a", "n", "")?
+    assert g.stop.contains("line 2")
+}
+
+test "fields with quotes, commas and line breaks" {
+    let data = csv("a,b\r\n\"x, \"\"y\"\"\",\"1\n2\"\r\n\r\n3,4\r\n")
+    let h = head(data.view_of())
+    let seen = Vec.new<str>()
+    let read = each_row(data.view_of(), h.body, data.len(), [0, 1], 2) { _, _, c =>
+        for i in 0..2 { seen.push(lossy(field_text(data.view_of(), c[i]).view_of())) }
+    }
+    assert seen == ["x, \"y\"", "1\n2", "3", "4"]
+    assert read.odd == 0 && read.open == NONE && read.next == data.len()
+}
+
+test "join: a key that is not unique stops it, and a missing key gives blanks" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let a = csv("id,x\n1,a\n9,b\n")
+        let p = csv(POSTS)
+        let ah = head(a.view_of())
+        let ph = head(p.view_of())
+        assert join(a.view_of(), ah, 0, p.view_of(), ph, 0, [1], false).stop.contains("not unique")
+        let j = join(a.view_of(), ah, 0, p.view_of(), ph, 0, [1, 2], true)
+        assert lossy(j.head.view_of()) == "id,x,platform,likes\n"
+        assert body(j) == "1,a,TikTok,10\n9,b,,\n"
+    }
+}
+
+test "compare: long IDs are not rounded, and 12 is the same as 12.0" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let a = csv("k,id,n\nx,7300000000000000399,12\ny,1,5\n")
+        let b = csv("k,n,id\nx,12.0,7300000000000000400\nz,1,1\n")
+        let c = body(compare(a.view_of(), head(a.view_of()), b.view_of(), head(b.view_of()), 0, 0, 5))
+        assert c.contains("added,1\nremoved,1\nchanged,1\n")
+        assert c.contains("changed in id,1\n") && !c.contains("changed in n")
+    }
+}
+
+test "latest keeps one row for each key" {
+    let a = csv("k,when\nx,2026-01-02\ny,2026-01-01\nx,2026-03-01\nx,2026-02-01\n")
+    let l = latest(a.view_of(), head(a.view_of()), 0, 1)
+    assert body(l) == "y,2026-01-01\nx,2026-03-01\n"
+}
+
+test "the name of a file, on every system" {
+    assert last_part("a/b/posts.csv") == "posts.csv"
+    assert last_part("C:\\data\\posts.csv") == "posts.csv"
+    assert last_part("posts.csv") == "posts.csv"
+}
+
+test "stack: columns are matched by name" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let s = stack([csv("a,b\n1,2\n"), csv("b,c\n3,\"4,5\"\n")], ["jan.csv", "feb.csv"])
+        assert lossy(s.head.view_of()) == "a,b,c,file\n"
+        assert body(s) == "1,2,,jan.csv\n,3,\"4,5\",feb.csv\n"
+    }
+}
+
+test "phrases are whole words, without capitals, and next to an emoji" {
+    let ph = phrases("need\nI'll buy\n🔥\n")
+    let t = Text { s: [], letter: [] }
+    let seen = Vec.new<u64>()
+    for one in [("NEED it", 1u64), ("needy", 0), ("I’LL BUY need", 2), ("wow need🔥", 2), ("", 0)] {
+        t.fill(std.bytes.of_str(one.0).view_of())
+        find(t, ph, mut seen)
+        assert seen.len() == one.1
+    }
+}
+
+test "tabs, semicolons and UTF-16 become a normal CSV" {
+    assert lossy(as_csv(csv("a\tb\n1,5\tx\n").view_of()).0.view_of()) == "a,b\n\"1,5\",x\n"
+    assert lossy(as_csv(csv("a;b\r\n1,5;\"x;y\"\r\n").view_of()).0.view_of()) == "a,b\n\"1,5\",\"x;y\"\n"
+    assert as_csv(csv(POSTS).view_of()).0.is_empty()
+    let wide: [u8] = [0xFF, 0xFE, 'a', 0, '\t', 0, 0x3D, 0xD8, 0x25, 0xDD, '\n', 0]
+    assert lossy(as_csv(wide).0.view_of()) == "a,🔥\n"
+}
+
+test "pull: a cut result stops, a Sheet and a list of objects do not" {
+    let cut = pull([csv("{\"result_set\":{\"resultSetMetaData\":{\"numRows\":2,\"rowType\":[{\"name\":\"T\",\"type\":\"timestamp_ltz\"}]},\"data\":[[\"1798477507.000000000\"]]}}")], ["r.json"])?
+    assert cut.stop.starts_with("1 or more rows are missing") && body(cut) == "2026-12-28 17:05:07\n"
+    let sheet = pull([csv("{\"values\":[[\"a\",\"b\"],[\"1\"],[],[\"x,y\",\"2\"]]}")], ["s.json"])?
+    assert sheet.stop.is_empty() && body(sheet) == "1,\n\"x,y\",2\n"
+    let list = pull([csv("[{\"a\":1,\"b\":null},{\"c\":[1,2],\"a\":\"z\"}]")], ["l.json"])?
+    assert lossy(list.head.view_of()) == "a,b,c\n" && body(list) == "1,,\nz,,\"[1,2]\"\n"
+}
+
+test "check: repeats, two spellings and broken characters" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let a = csv("id,p,t\n1,TikTok,caf\u{c3}\u{a9}\n1,tiktok,\n1,TikTok,x\n1,tiktok,\n")
+        let h = head(a.view_of())
+        let c = check(a.view_of(), h, Slots { slot: [0, 1, 2, 3], width: 4 }, [], 0)
+        assert lossy(c.head.view_of()) == "rows,4\ncolumns,3\nrows that are the same as another row,1\nrows that repeat a id,3\nrows with no id,0\n\n"
+        let notes = std.text.join(c.notes, "\n")
+        assert notes.contains("two spellings") && notes.contains("broken characters, for example in line 2") && notes.contains("id is not unique")
+    }
+}
