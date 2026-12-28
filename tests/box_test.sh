@@ -42,5 +42,8 @@ for k in 1 2 3 4 5 6 7 8; do bash $B cat in/a.txt & done > par.txt; wait; ok "ei
 ( timeout -s KILL 1 bash $B sleep 77 ) 2>/dev/null; sleep 0.3; ok "nothing is left after a kill of the script" 0 "$(pgrep -fc 'sleep 77')"
 ok "no box folders are left" 0 "$(find /tmp/.bloodbag-box -mindepth 1 | wc -l)"
 pkill -f 'sleep 77'
-out=$(bash $B python3 -I "$HERE/box_escape.py" in/a.txt); ok "nine attempts to break out all fail" "9 blocked, 0 out" "$(grep -c blocked <<<"$out") blocked, $(grep -c 'GOT OUT' <<<"$out") out"
+# The sandbox's user namespace may not be able to traverse the runner's checkout.
+# Stage the helper with the other test inputs, after the directory listing checks.
+cp "$HERE/box_escape.py" "$W/box_escape.py" || exit 1
+out=$(bash "$B" python3 -I "$W/box_escape.py" in/a.txt); ok "nine attempts to break out all fail" "9 blocked, 0 out" "$(grep -c blocked <<<"$out") blocked, $(grep -c 'GOT OUT' <<<"$out") out"
 echo "$((n-bad)) of $n tests of the box passed"; cd /; rm -rf "$W" "$B"; [ "$bad" = 0 ]

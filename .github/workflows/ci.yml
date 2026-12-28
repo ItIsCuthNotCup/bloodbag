@@ -77,7 +77,23 @@ jobs:
         with:
           persist-credentials: false
       - name: Build it again and compare every bit of the code and the data
+        id: verify
         run: bash skills/bloodbag/scripts/bi/build.sh
+      - name: Diagnose a failed comparison with a second clean build
+        if: failure() && steps.verify.outcome == 'failure'
+        run: |
+          bash skills/bloodbag/scripts/bi/build.sh --to /tmp/bi-rebuilt
+          gzip -dc skills/bloodbag/scripts/bi/bi-linux-x64.gz > /tmp/bi-stored
+          sha256sum /tmp/bi-stored /tmp/bi-rebuilt
+          readelf -p .comment /tmp/bi-stored /tmp/bi-rebuilt
+          cmp /tmp/bi-stored /tmp/bi-rebuilt
+      - name: Retain the rebuilt executable for comparison
+        if: failure() && steps.verify.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bi-linux-x64-rebuild
+          path: /tmp/bi-rebuilt
+          retention-days: 1
 
   table-tool-elsewhere:
     name: The table tool on ${{ matrix.os }}
