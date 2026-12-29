@@ -64,6 +64,7 @@ PINNED = {
     "pdfblood-linux-x64.tar.gz": "0a8c0ff184cc9ec0c031ec0e707d9e659663135e55cb414edafc21efaa9c9979",
     "bplot-linux-x86_64.tar.gz": "436944ace1cf6ece3c666fe36fe221136f64ee96dc2b8465c737d3e3717c7248",
     "bloodmotion-0.5.0-linux-x86_64.tar.gz": "1089797b9d43df5fc242bb8ad3edf863209f16d5238208325377248e1626b206",
+    "bthree-linux-x86_64.tar.gz": "bce23358d475376da04c0177cb3f72d4e3f32597085befee02ebdffcc6673343",
 }
 
 ALLOWED_HOSTS = {
@@ -291,6 +292,20 @@ COMMUNITY_TOOLS: Dict[str, Dict[str, Any]] = {
             "macos-arm64": ("bmmdc-v0.4.1-macos-arm64.tar.gz", "targz", "bmmdc"),
             "linux-x64": ("bmmdc-v0.4.1-linux-x86_64.tar.gz", "targz", "bmmdc"),
             "linux-arm64": ("bmmdc-v0.4.1-linux-arm64.tar.gz", "targz", "bmmdc"),
+        },
+        "smoke": ["--version"],
+    },
+    "bthree": {
+        "repo": "ItIsCuthNotCup/blood-threejs",
+        "license": "MIT",
+        "tag": "v0.1.0",
+        "replaces": "Three.js + headless Chromium for offline 3D PBR rendering (PNG, SVG, PPM, ANSI, glTF 2.0, OBJ/STL, raycasting)",
+        "caveat": "Compiler-enforced offline (caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio] — no .Net, no .Process, no FFI). Also ships zero-import WebAssembly (bthree.wasm) and single-file HTML 3D Studio in the release; macOS arm64 builds from source.",
+        "sha_asset": "SHA256SUMS.txt",
+        "assets": {
+            "windows-x64": ("bthree-windows-x86_64.zip", "zip", "bthree.exe"),
+            "linux-x64": ("bthree-linux-x86_64.tar.gz", "targz", "bthree"),
+            "linux-arm64": ("bthree-linux-arm64.tar.gz", "targz", "bthree"),
         },
         "smoke": ["--version"],
     },

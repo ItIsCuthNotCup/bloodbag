@@ -127,6 +127,7 @@ Installed via SHA-256 + revocation-checked manifests from `https://anoma.ly/rele
 - **`blood-scanner`** (`hashgraph-online/blood-scanner`, Apache-2.0, **offline binary only**), **`blooddb`** (`0xkernveil/BloodDB`, MIT), **`bandage`** (`anveld-dev/bandage`, MIT), **`bmmdc`** (`jb381/bmmdc`, MIT) — Prebuilt on macOS/Linux; buildable from source on Windows
 - **`bplot`** (`guillechuma/bplot`, MIT): Charts from a CSV to PNG, SVG, PDF or HTML, on macOS/Linux
 - **`pdfblood`** (`ohernandezdev/pdfblood`, MIT) and **`bloodmotion`** (`bikinmotion/bloodmotion`, Apache-2.0): Tables from PDF files, and HTML animation to video. Only in the locked box of a Claude workspace ([why](./SECURITY.md))
+- **`bthree`** ([`ItIsCuthNotCup/blood-threejs`](https://github.com/ItIsCuthNotCup/blood-threejs), MIT, **SLSA-attested**) — Pure-Blood remake of Three.js (multi-core PBR rasterizer, shadows, OBJ/STL/glTF 2.0, SVG/PNG/ANSI, raycasting, plus zero-import WebAssembly 3D Studio; offline-locked, installable on request via `--tools bthree`)
 - **`blood-so` MCP** (`https://blood.so/mcp/blood-so.mjs`, Apache-2.0, SHA-256 verified) — Read-only live search over all 4,800+ repos on `blood.so`
 
 ### Live `blood.so` Discovery & 7-Gate Security Auditor

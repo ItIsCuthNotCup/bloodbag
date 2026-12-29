@@ -21,6 +21,7 @@ maintained by their respective authors under their own OSI-approved licenses:
 - pdfblood (ohernandezdev/pdfblood): MIT License
 - bplot (guillechuma/bplot): MIT License
 - bloodmotion (bikinmotion/bloodmotion): Apache License 2.0
+- Blood ThreeJS / bthree (ItIsCuthNotCup/blood-threejs): MIT License
 - blood.so directory MCP server (https://blood.so/mcp/): Apache License 2.0 / MIT
 
 BloodBag does not bundle third-party binaries in this repository; users fetch

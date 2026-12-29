@@ -29,6 +29,7 @@ done on December 28, 2026, on Linux x64 with 2 processors.
 | `blood-loc` `bbench` `btree` `bhex` `bhd` | direct | | They start and give sensible output. Their results were not compared |
 | `blood-scanner` `bloodwall` | in the box | | `bloodwall` found all 4 traps in a hostile test skill |
 | `spoor` `bandage` `blooddb` `bloodmcp` | in the box, on request | | They start. A Claude workspace has no job for them: no local MCP servers, and no index or database that stays |
+| `bthree` | in the box, on request | Python oracle + `bthree.wasm` | Pure-Blood Three.js remake (`ItIsCuthNotCup/blood-threejs`, SLSA-attested). 29/29 checks pass, with bit-for-bit (`max_diff=0`) native-vs-WASM parity |
 
 "Direct" is for our own `bi`, for tools by the authors of Blood, and for `blood-bank` programs with no network functions.
 "In the box" means `scripts/box.sh`: no network, no environment variables, no home folder, only the files that you name.
@@ -133,6 +134,7 @@ All Tier B prebuilts, with one exception that is marked, passed BloodBag's 7-gat
 | `bplot` | `guillechuma/bplot` | MIT | `v0.3.0` | Mac / Linux | Charts from CSV, JSON, Parquet or Arrow to PNG, SVG, PDF or HTML, with SQL and statistics. No network code; only `view` starts another process (its own window). |
 | `bloodmotion` | `bikinmotion/bloodmotion` | Apache-2.0 | `v0.5.0` | Claude workspace only | HTML animation to video without a browser. It comes with JavaScriptCore and other C libraries and starts `ffmpeg`, so it runs only in the locked box. On other computers use the project's own installer. |
 | `bmmdc` | `jb381/bmmdc` | MIT | `v0.4.1` | Mac / Linux (Win: build from source) | Browser-free Mermaid diagram CLI in pure Blood (replaces Chromium-based `mmdc`). Zero network. |
+| `bthree` | `ItIsCuthNotCup/blood-threejs` | MIT | `v0.1.0` | Win / Linux x64 & arm64 / WASM (Mac: build from source) | **SLSA-attested** pure-Blood (`std`-only) remake of Three.js: multi-core Cook-Torrance GGX PBR rasterizer, 3×3 PCF soft shadows, 13 procedural geometries, OBJ/STL/glTF 2.0, SVG/PNG/PPM/ANSI output, Möller–Trumbore raycasting, plus zero-import `bthree.wasm` and offline HTML 3D Studio. Compiler-enforced offline (`caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]` — no `.Net`, no `.Process`, no native FFI). |
 | `blood-so` MCP | `https://blood.so/mcp/blood-so.mjs` | Apache-2.0 | `v1.1.0` | Win / Mac / Linux (Node >= 22.23) | Official read-only stdio MCP server for live discovery across `blood.so/api/v1/*.json`. Audited source: `redirect: 'error'`, zero filesystem writes, built-in prompt-injection warning, SHA-256 verified. |
 
 ---

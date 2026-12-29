@@ -59,13 +59,13 @@ BOXED: Dict[str, List[str]] = {
     "bloodwall": [],
 }
 # Not installed by default, because a Claude workspace has no use for them. `install --tools NAME` adds one, in the box.
-ON_REQUEST: Dict[str, List[str]] = {"spoor": [], "bandage": [], "blooddb": ["-w", "--output"], "bloodmcp": [], "bloodmotion": OUT + ["-f", "-p"]}
+ON_REQUEST: Dict[str, List[str]] = {"spoor": [], "bandage": [], "blooddb": ["-w", "--output"], "bloodmcp": [], "bloodmotion": OUT + ["-f", "-p"], "bthree": OUT}
 
 # What does the same job when a Blood tool is not there or gives a wrong result.
 USUAL = {
     "bi": "DuckDB or pandas", "markitdown": "/usr/local/bin/markitdown", "bmmdc": "mmdc", "uq": "yq or Python", "blood-browser": "Chromium", "bjq": "jq",
     "bcsv": "pandas", "bgrep": "rg", "bfd": "find", "bsort": "sort", "bdiff": "diff", "bawk": "awk", "blood": "Python or C",
-    "pdfblood": "pdfplumber or pdftotext", "bplot": "matplotlib", "bloodmotion": "Chromium and ffmpeg",
+    "pdfblood": "pdfplumber or pdftotext", "bplot": "matplotlib", "bloodmotion": "Chromium and ffmpeg", "bthree": "Three.js and headless Chromium",
 }
 
 
